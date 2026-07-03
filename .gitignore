@@ -1,0 +1,59 @@
+# Build + dependencies
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+bin/
+tmp/
+
+# Go
+*.exe
+*.test
+*.out
+coverage.out
+vendor/
+
+# Bun
+bun.lockb
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+
+# Env + secrets
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+*.p12
+
+# Local state (never commit)
+data/
+state/
+profiles.db
+*.sqlite
+*.sqlite3
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Merge-queue run artifact
+.run-result.json
