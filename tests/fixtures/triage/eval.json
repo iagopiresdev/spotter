@@ -1,0 +1,405 @@
+{
+  "version": "v1.0.0",
+  "description": "Held-out eval fixtures for the triage classifier. Each entry pairs a redacted Evidence bundle with the bucket a human triage engineer would assign. Precision + recall are computed against these labels on every ship. If a real-world failure lands and cannot be reproduced from this file, add it — the file is the classifier's ground truth.",
+  "cases": [
+    {
+      "name": "target-akamai-403-no-dom-evidence",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "target: redsky returned status=403 tcin=95120834"
+      },
+      "expected_bucket": "retailer_403"
+    },
+    {
+      "name": "target-akamai-403-with-captcha-dom",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "playwright: element not visible",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai"
+    },
+    {
+      "name": "shape-challenge-shipping-flow",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "session lost during shipping flow",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape"
+    },
+    {
+      "name": "target-418-bot-defense",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 418,
+        "error_message": "target: unexpected 418"
+      },
+      "expected_bucket": "retailer_418"
+    },
+    {
+      "name": "walmart-429-rate-limited",
+      "evidence": {
+        "retailer": "walmart",
+        "http_status": 429,
+        "error_message": "monitor: too many requests"
+      },
+      "expected_bucket": "retailer_429"
+    },
+    {
+      "name": "target-503-transient",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 503,
+        "error_message": "target: service unavailable"
+      },
+      "expected_bucket": "retailer_5xx"
+    },
+    {
+      "name": "profile-velocity-blocked-before-submit",
+      "evidence": {
+        "retailer": "target",
+        "profile_velocity_hit": true,
+        "error_message": "profile velocity constraint"
+      },
+      "expected_bucket": "profile_velocity_hit"
+    },
+    {
+      "name": "target-account-flagged",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "We are unable to proceed with your order at this time"
+      },
+      "expected_bucket": "account_flagged"
+    },
+    {
+      "name": "payment-gift-card-zero-balance",
+      "evidence": {
+        "retailer": "target",
+        "payment_decline_code": "gift_card_zero",
+        "error_message": "payment: declined"
+      },
+      "expected_bucket": "payment_gift_card_zero_balance"
+    },
+    {
+      "name": "payment-declined-generic",
+      "evidence": {
+        "retailer": "target",
+        "payment_decline_code": "insufficient_funds",
+        "error_message": "payment: declined by issuer"
+      },
+      "expected_bucket": "payment_declined"
+    },
+    {
+      "name": "shipping-address-rejected-zip",
+      "evidence": {
+        "retailer": "target",
+        "field_errors": {
+          "zip_code": "Please enter a valid ZIP code"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected"
+    },
+    {
+      "name": "shipping-address-rejected-generic",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "the shipping address you provided is not valid"
+      },
+      "expected_bucket": "shipping_address_rejected"
+    },
+    {
+      "name": "iframe-payment-detached",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "iframe failed to load: navigation timeout"
+      },
+      "expected_bucket": "iframe_load_failed"
+    },
+    {
+      "name": "dom-hydration-race-on-cart",
+      "evidence": {
+        "retailer": "target",
+        "playwright_step": "cart.addToCart",
+        "error_message": "Target element is not attached to the DOM"
+      },
+      "expected_bucket": "dom_hydration_race"
+    },
+    {
+      "name": "session-expired-mid-checkout",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "your session expired, please sign in again"
+      },
+      "expected_bucket": "session_expired"
+    },
+    {
+      "name": "otp-gate",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Please enter the verification code sent to your phone"
+      },
+      "expected_bucket": "otp_gate"
+    },
+    {
+      "name": "three-ds-challenge",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "3DS challenge required by issuer"
+      },
+      "expected_bucket": "three_ds_challenge"
+    },
+    {
+      "name": "playwright-timeout-in-flow",
+      "evidence": {
+        "retailer": "target",
+        "playwright_step": "checkout.clickPlaceOrder",
+        "error_message": "Timeout 30000ms exceeded"
+      },
+      "expected_bucket": "playwright_timeout"
+    },
+    {
+      "name": "proxy-ban-per-subnet",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "proxy: subnet reputation banned by upstream"
+      },
+      "expected_bucket": "proxy_ban_subnet"
+    },
+    {
+      "name": "network-connection-reset",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "read tcp: connection reset by peer"
+      },
+      "expected_bucket": "network_partition"
+    },
+    {
+      "name": "stock-flipped-during-checkout",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "This item is no longer available"
+      },
+      "expected_bucket": "stock_flip_lost_race"
+    },
+    {
+      "name": "parser-regression-unexpected-shape",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "target: parse envelope: unmarshal: missing data.product"
+      },
+      "expected_bucket": "parser_regression"
+    },
+    {
+      "name": "unknown-brand-new-signature",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "something we have literally never seen before"
+      },
+      "expected_bucket": "unclassified"
+    },
+    {
+      "name": "target-403-with-captcha-cue-in-error-string",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "challenge presented; verify you are human",
+        "dom_snapshot_contains_captcha": true
+      },
+      "expected_bucket": "captcha_wall_akamai"
+    },
+    {
+      "name": "walmart-500-transient",
+      "evidence": {
+        "retailer": "walmart",
+        "http_status": 500,
+        "error_message": "internal server error"
+      },
+      "expected_bucket": "retailer_5xx"
+    },
+    {
+      "name": "iframe-detached-mid-fill",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "iframe detached from document"
+      },
+      "expected_bucket": "iframe_load_failed"
+    },
+    {
+      "name": "network-eof",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "read: unexpected EOF"
+      },
+      "expected_bucket": "network_partition"
+    },
+    {
+      "name": "playwright-timeout-no-step-context",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Timeout 30000ms exceeded"
+      },
+      "expected_bucket": "unclassified"
+    },
+    {
+      "name": "hydration-detached-node",
+      "evidence": {
+        "retailer": "target",
+        "playwright_step": "shipping.selectMethod",
+        "error_message": "Node is detached from document"
+      },
+      "expected_bucket": "dom_hydration_race"
+    },
+    {
+      "name": "authentication-required",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "authentication required"
+      },
+      "expected_bucket": "session_expired"
+    },
+
+    {
+      "_section": "adversarial cases — real-world edges that could plausibly trip the classifier. Each of these was written to test a rule's boundary, not to make the number look pretty."
+    },
+
+    {
+      "name": "adv-403-with-captcha-dom-but-no-vendor",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "challenge presented",
+        "dom_snapshot_contains_captcha": true
+      },
+      "expected_bucket": "captcha_wall_akamai"
+    },
+    {
+      "name": "adv-timeout-without-playwright-step-is-not-playwright",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Timeout waiting for HTTP response"
+      },
+      "expected_bucket": "unclassified"
+    },
+    {
+      "name": "adv-payment-decline-code-empty-string-is-not-payment",
+      "evidence": {
+        "retailer": "target",
+        "payment_decline_code": "",
+        "error_message": "transient payment error"
+      },
+      "expected_bucket": "unclassified"
+    },
+    {
+      "name": "adv-address-suggestion-word-not-in-error",
+      "evidence": {
+        "retailer": "target",
+        "field_errors": {
+          "delivery_zip": "required"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected"
+    },
+    {
+      "name": "adv-checkout-language-address-not-shipping",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "the delivery address you provided is outside our service area"
+      },
+      "expected_bucket": "shipping_address_rejected"
+    },
+    {
+      "name": "adv-detached-node-with-hydration-word",
+      "evidence": {
+        "retailer": "target",
+        "playwright_step": "payment.enterPan",
+        "error_message": "React hydration mismatch on cart summary"
+      },
+      "expected_bucket": "dom_hydration_race"
+    },
+    {
+      "name": "adv-eof-mid-checkout-still-network",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "EOF while reading response body"
+      },
+      "expected_bucket": "network_partition"
+    },
+    {
+      "name": "adv-parser-word-inside-error-not-parser-regression",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 429,
+        "error_message": "upstream said parse capacity exceeded"
+      },
+      "expected_bucket": "retailer_429"
+    },
+    {
+      "name": "adv-account-hold-language-variant",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Your account is on hold. Please contact support."
+      },
+      "expected_bucket": "account_flagged"
+    },
+    {
+      "name": "adv-out-of-stock-during-cart-add",
+      "evidence": {
+        "retailer": "target",
+        "playwright_step": "cart.addToCart",
+        "error_message": "sold out"
+      },
+      "expected_bucket": "stock_flip_lost_race"
+    },
+    {
+      "name": "adv-cloudflare-turnstile-cue",
+      "evidence": {
+        "retailer": "target",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "cloudflare_turnstile",
+        "error_message": "turnstile challenge"
+      },
+      "expected_bucket": "captcha_wall_akamai"
+    },
+    {
+      "name": "adv-target-403-then-captcha-body-mentions-challenge",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "redsky returned status=403; body mentions challenge"
+      },
+      "expected_bucket": "retailer_403"
+    },
+    {
+      "name": "adv-401-unclassified",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 401,
+        "error_message": "unauthorized"
+      },
+      "expected_bucket": "unclassified"
+    },
+    {
+      "name": "adv-otp-lowercase",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "please enter your otp"
+      },
+      "expected_bucket": "otp_gate"
+    },
+    {
+      "name": "adv-proxy-word-without-ban-keyword",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "proxy handshake failed"
+      },
+      "expected_bucket": "unclassified"
+    }
+  ]
+}

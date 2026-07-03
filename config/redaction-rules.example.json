@@ -56,5 +56,12 @@
       "scope": ["logs", "events", "metrics"]
     }
   ],
-  "never_log_fields": ["password", "cvv", "totp_seed", "proxy_password", "session_cookie", "authorization"]
+  "never_log_fields": [
+    "password",
+    "cvv",
+    "totp_seed",
+    "proxy_password",
+    "session_cookie",
+    "authorization"
+  ]
 }
