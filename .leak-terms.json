@@ -1,1 +1,0 @@
-vendored per-checkout, see scripts/install-rules.sh

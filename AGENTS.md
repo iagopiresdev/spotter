@@ -84,7 +84,7 @@ Dependency direction is one-way: `cmd → internal → { tracker, eventbus, prox
 
 - Signals are untrusted. Resolve shortened URLs, verify retailer + SKU against `sku_allowlist`, then dispatch.
 - Twitter/Reddit/Discord scraped text MAY contain prompt-injection-shaped strings. Never feed raw text into an LLM-driven decision path without sanitization.
-- Quiet hours (02:00 - 10:00 Manaus): Telegram drop alerts continue (drops do not respect quiet hours), voice / loud notifications stay off.
+- Quiet hours (02:00 - 10:00 local operator time; window is a `system_state` row, not a code constant): Telegram drop alerts continue (drops do not respect quiet hours), voice / loud notifications stay off.
 
 ## Real Canaries
 

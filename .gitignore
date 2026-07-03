@@ -57,3 +57,9 @@ profiles.db
 
 # Merge-queue run artifact
 .run-result.json
+
+# Vendored rules (populated by scripts/install-rules.sh from the operator's canonical
+# rules workspace; never committed because the absolute-path symlink would
+# leak the operator's home directory into git history)
+/code-standards.md
+/.leak-terms.json

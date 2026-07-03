@@ -59,7 +59,7 @@
 
 **Green-flag hit.** Go for high-throughput tracking. utls TLS fingerprinting + HTTP/2 fingerprint parity (sneaker-bot lineage). Provider-agnostic proxy pool with Bright Data adapter present.
 
-**Ship-criterion.** Tracker sustains 1 retailer × 50 SKUs × 20 proxies at 2 Hz (≈2000 QPS peak) on the Mac Mini without breaching Target's rate hint, with p95 poll-to-Postgres latency < 250 ms and ban-rate telemetry showing < 2% 403/418 over a 24h window on real Webshare ISP IPs. Synthetic `OOS→IN_STOCK` transition arrives at the TS subscriber in < 500 ms.
+**Ship-criterion.** Tracker sustains 1 retailer × 50 SKUs × 20 proxies at 2 Hz (≈2000 QPS peak) on the operator's dev host without breaching Target's rate hint, with p95 poll-to-Postgres latency < 250 ms and ban-rate telemetry showing < 2% 403/418 over a 24h window on real Webshare ISP IPs. Synthetic `OOS→IN_STOCK` transition arrives at the Node subscriber in < 500 ms.
 
 ---
 
@@ -138,7 +138,7 @@
 
 **Green-flag hit.** Bright Data (adapter + smoke tested). Geo-gating workarounds. Sneaker-bot patterns beyond JA3.
 
-**Ship-criterion.** Target reachable from Mac Mini (Manaus) and DO NYC VPS at ≥ 95% read-only-poll success over 24h. `docs/anti-bot.md` shows at least one flip-and-adapt cycle documented within 48h of the flip.
+**Ship-criterion.** Target reachable from both the operator's origin host and the DO NYC VPS at ≥ 95% read-only-poll success over 24h. `docs/anti-bot.md` shows at least one flip-and-adapt cycle documented within 48h of the flip.
 
 ---
 
