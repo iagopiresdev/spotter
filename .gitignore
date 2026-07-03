@@ -6,6 +6,12 @@ build/
 bin/
 tmp/
 
+# Generated event structs (regenerable from ts/events/schema.ts)
+pkg/events/generated.go
+
+# sqlc generated code
+internal/store/gen/
+
 # Go
 *.exe
 *.test
