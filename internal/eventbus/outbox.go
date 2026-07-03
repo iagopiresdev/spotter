@@ -106,7 +106,14 @@ type DBTX interface {
 // the durable boundary: if the tx rolls back, both the event row and the
 // NOTIFY are undone.
 //
-// idempotencyKey is optional. When present, a UNIQUE constraint on
+// The payload stored in event_log.payload_json is EXACTLY env.Payload (the
+// domain-specific body). Envelope fields (event_id, type, trace_id,
+// idempotency_key) map to their dedicated columns; keeping payload_json
+// scoped to domain data lets consumers write straightforward JSON paths
+// against it (e.g. payload_json->>'external_sku') without worrying about
+// envelope leakage.
+//
+// idempotencyKey is optional. When present, a partial UNIQUE index on
 // event_log.idempotency_key deduplicates re-publishes across restarts.
 func Publish(ctx context.Context, tx DBTX, env Envelope) (int64, error) {
 	if env.Type == "" {
@@ -119,19 +126,14 @@ func Publish(ctx context.Context, tx DBTX, env Envelope) (int64, error) {
 		return 0, errors.New("eventbus.Publish: empty payload")
 	}
 
-	payloadWithEnvelope, err := json.Marshal(env)
-	if err != nil {
-		return 0, fmt.Errorf("eventbus.Publish: marshal: %w", err)
-	}
-
 	var id int64
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		INSERT INTO event_log (type, payload_json, idempotency_key, trace_id)
 		VALUES ($1, $2::jsonb, $3, $4)
 		ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
 		DO UPDATE SET type = event_log.type
 		RETURNING id
-	`, env.Type, string(payloadWithEnvelope), env.IdempotencyKey, env.TraceID).Scan(&id)
+	`, env.Type, string(env.Payload), env.IdempotencyKey, env.TraceID).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("eventbus.Publish: insert: %w", err)
 	}

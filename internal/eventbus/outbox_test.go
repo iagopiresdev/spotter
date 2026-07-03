@@ -38,16 +38,21 @@ func openDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func cleanTables(t *testing.T, db *sql.DB, consumerName string) {
+// cleanTables removes rows that belong to a specific test consumer only,
+// so parallel packages (e.g. tracker tests) hitting the same DB do not
+// stomp on each other. Each test uses a unique consumerName + trace_id
+// prefix; deletion is scoped to those.
+func cleanTables(t *testing.T, db *sql.DB, consumerName, traceIDPrefix string) {
 	t.Helper()
 	ctx := context.Background()
-	for _, stmt := range []string{
-		`DELETE FROM event_dead_letter`,
-		`DELETE FROM event_log`,
-	} {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("clean %q: %v", stmt, err)
-		}
+	if _, err := db.ExecContext(ctx,
+		`DELETE FROM event_dead_letter WHERE event_id IN (SELECT id FROM event_log WHERE trace_id LIKE $1 || '%')`,
+		traceIDPrefix,
+	); err != nil {
+		t.Fatalf("clean event_dead_letter: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM event_log WHERE trace_id LIKE $1 || '%'`, traceIDPrefix); err != nil {
+		t.Fatalf("clean event_log: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM consumer_offsets WHERE consumer_name = $1`, consumerName); err != nil {
 		t.Fatalf("clean consumer_offsets: %v", err)
@@ -58,7 +63,8 @@ func TestPublishAndConsumeHappyPath(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
 	consumerName := "test.happy"
-	cleanTables(t, db, consumerName)
+	traceIDPrefix := "trace-happy"
+	cleanTables(t, db, consumerName, traceIDPrefix)
 
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
@@ -100,6 +106,9 @@ func TestPublishAndConsumeHappyPath(t *testing.T) {
 		DB:           db,
 		PollInterval: 100 * time.Millisecond,
 	}
+	// Consumer resumes from its offset; ensure it starts BEFORE the row we
+	// just published so the test row is in scope.
+	_, _ = db.Exec(`INSERT INTO consumer_offsets (consumer_name, last_event_id) VALUES ($1, $2 - 1) ON CONFLICT (consumer_name) DO UPDATE SET last_event_id = $2 - 1`, consumerName, id)
 	_ = c.Run(runCtx)
 
 	if got.Load() < 1 {
@@ -110,8 +119,8 @@ func TestPublishAndConsumeHappyPath(t *testing.T) {
 	if err := db.QueryRow(`SELECT last_event_id FROM consumer_offsets WHERE consumer_name = $1`, consumerName).Scan(&advanced); err != nil {
 		t.Fatalf("read offset: %v", err)
 	}
-	if advanced != id {
-		t.Fatalf("offset not advanced: got %d want %d", advanced, id)
+	if advanced < id {
+		t.Fatalf("offset not advanced past test row: got %d want >= %d", advanced, id)
 	}
 }
 
@@ -119,7 +128,8 @@ func TestPoisonEventDeadLetters(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
 	consumerName := "test.poison"
-	cleanTables(t, db, consumerName)
+	traceIDPrefix := "trace-poison"
+	cleanTables(t, db, consumerName, traceIDPrefix)
 
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
@@ -154,6 +164,7 @@ func TestPoisonEventDeadLetters(t *testing.T) {
 		PollInterval:    100 * time.Millisecond,
 		PoisonThreshold: 3, // small for the test
 	}
+	_, _ = db.Exec(`INSERT INTO consumer_offsets (consumer_name, last_event_id) VALUES ($1, $2 - 1) ON CONFLICT (consumer_name) DO UPDATE SET last_event_id = $2 - 1`, consumerName, poisonID)
 	_ = c.Run(runCtx)
 
 	var dlEventID int64
@@ -180,7 +191,8 @@ func TestIdempotentPublishDedupes(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
 	consumerName := "test.idempotent"
-	cleanTables(t, db, consumerName)
+	traceIDPrefix := "trace-idem"
+	cleanTables(t, db, consumerName, traceIDPrefix)
 
 	ctx := context.Background()
 	key := "idem-1"
