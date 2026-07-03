@@ -15,9 +15,14 @@ Every commit is authored under a **public-safe** name + email. Verify:
 git log --format='%an <%ae>' | sort -u
 ```
 
-Only names/emails you're comfortable posting on a resume should appear. Rewrite
-history with `git filter-repo --mailmap ...` if needed. Never push before this
-is right.
+Only names/emails you're comfortable posting on a resume should appear. As of
+the first hygiene pass, history has already been rewritten with
+`git filter-repo --mailmap` to the GitHub-noreply identity. If any new commit
+lands with a different identity, rewrite before push.
+
+Repo-local git config already pins the identity for future commits
+(`git config user.email` in this checkout returns the noreply address). Global
+git config is not relied on.
 
 ### 2. Leak scan (deep)
 
