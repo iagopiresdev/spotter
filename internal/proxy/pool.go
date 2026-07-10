@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -80,7 +81,7 @@ type ZoneHealth struct {
 var ErrPoolExhausted = errors.New("proxy: pool exhausted")
 
 // ---------------------------------------------------------------------------
-// DirectPool — no proxying, for canaries and Milestone 1 bring-up.
+// DirectPool provides no proxying and is used for canaries and local bring-up.
 // ---------------------------------------------------------------------------
 
 // DirectPool routes every request straight from the host's outbound IP.
@@ -103,12 +104,16 @@ func NewDirectPool(timeout time.Duration) *DirectPool {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	jar, _ := cookiejar.New(nil)
 	return &DirectPool{
-		client: &http.Client{Timeout: timeout},
+		client: &http.Client{Timeout: timeout, Jar: jar},
 	}
 }
 
-func (p *DirectPool) Pick(_ context.Context, _ string) (*Proxy, error) {
+func (p *DirectPool) Pick(ctx context.Context, _ string) (*Proxy, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	_ = p.next.Add(1) // keeps a monotonic counter for future debugging
 	p.mu.Lock()
 	p.total++

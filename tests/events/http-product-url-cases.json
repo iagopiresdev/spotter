@@ -1,0 +1,39 @@
+{
+  "valid": [
+    "https://example.com/products/item?id=1",
+    "http://localhost/item",
+    "HTTPS://EXAMPLE.COM:65535/item#details",
+    "https://xn--bcher-kva.example/a%20b",
+    "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com/item",
+    "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/item"
+  ],
+  "invalid": [
+    "https://@",
+    "https://:80",
+    "https://user@example.com/item",
+    "https://example.999/item",
+    "https://999.999.999.999/item",
+    "https://[::1]/item",
+    "https://example_com/item",
+    "https://example..com/item",
+    "https://example.com./item",
+    "https://0x7f000001/item",
+    "https://example.com:0/item",
+    "https://example.com:65536/item",
+    "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com/item",
+    "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/item",
+    "https://example.com/%zz",
+    "https://example.com/path\\segment",
+    "https://example.com/space here",
+    "https://example.com/\t",
+    "https://example.com/\u00a0",
+    "https://example.com/\u0000",
+    "https://example.com/\u0001",
+    "https://example.com/\u007f",
+    "https://example.com/\u00e9",
+    "https://e\u212aample.com/item",
+    "https://example.com/\u212a",
+    "https://example.com/\u017f",
+    "file:///tmp/item"
+  ]
+}

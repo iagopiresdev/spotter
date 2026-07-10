@@ -1,6 +1,6 @@
-// Package tracker is the Go polling mesh: one goroutine per SKU that fetches
-// stock, writes an observations row, and — on a real state transition —
-// publishes a stock-transition event to the durable outbox.
+// Package tracker is the Go polling mesh: one goroutine per SKU fetches stock,
+// writes an observation, and publishes real state transitions to the durable
+// outbox.
 //
 // The scheduler is deliberately thin: it hands work to a per-retailer fetcher
 // whose contract is small (Fetch(SKU) → observation). Retailer-specific parser
@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/iagopiresdev/spotter/internal/eventbus"
 	"github.com/iagopiresdev/spotter/internal/proxy"
+	"github.com/iagopiresdev/spotter/pkg/events"
 )
 
 // SKU is the tracker's view of an entry in sku_allowlist. Fetchers receive
@@ -34,6 +35,9 @@ type SKU struct {
 	Retailer   string
 	ExternalID string // TCIN / SKU / ItemID
 	Label      string
+	// PollInterval comes from retailers.rate_limit_hint. Zero uses the
+	// scheduler default for tests and legacy rows.
+	PollInterval time.Duration
 }
 
 // Observation is the retailer-agnostic result of one poll. Fetchers translate
@@ -49,14 +53,18 @@ type Fetcher interface {
 	Fetch(ctx context.Context, sku SKU, proxy *proxy.Proxy) (Observation, error)
 }
 
+var errSKUNotAllowlisted = errors.New("tracker: sku is no longer allowlisted")
+
 // Scheduler runs one goroutine per SKU with jittered pacing.
 type Scheduler struct {
-	DB       *sql.DB
-	Pool     proxy.Pool
-	Fetcher  Fetcher
-	Interval time.Duration
-	Jitter   time.Duration
-	Log      *slog.Logger
+	DB         *sql.DB
+	Pool       proxy.Pool
+	Fetcher    Fetcher
+	Interval   time.Duration
+	Jitter     time.Duration
+	MaxBackoff time.Duration
+	Log        *slog.Logger
+	publish    func(context.Context, *sql.Tx, eventbus.Envelope) (int64, error)
 }
 
 // Run blocks until ctx is done, spinning off one goroutine per provided SKU.
@@ -83,20 +91,33 @@ func (s *Scheduler) Run(ctx context.Context, skus []SKU) error {
 	if jitter < 0 {
 		jitter = 0
 	}
+	maxBackoff := s.MaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = 15 * time.Minute
+	}
 
 	var wg sync.WaitGroup
 	for _, sku := range skus {
+		skuInterval := interval
+		if sku.PollInterval > 0 {
+			skuInterval = sku.PollInterval
+		}
+		sku.PollInterval = skuInterval
+		skuMaxBackoff := maxBackoff
+		if skuMaxBackoff < skuInterval {
+			skuMaxBackoff = skuInterval
+		}
 		wg.Add(1)
 		go func(sku SKU) {
 			defer wg.Done()
-			s.runOne(ctx, sku, interval, jitter, log)
+			s.runOne(ctx, sku, skuInterval, jitter, skuMaxBackoff, log)
 		}(sku)
 	}
 	wg.Wait()
 	return ctx.Err()
 }
 
-func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter time.Duration, log *slog.Logger) {
+func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter, maxBackoff time.Duration, log *slog.Logger) {
 	// Stagger initial ticks so N goroutines don't fire at t=0.
 	initial := jitterDuration(0, interval)
 	select {
@@ -105,9 +126,24 @@ func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter time.D
 	case <-time.After(initial):
 	}
 
+	failures := 0
 	for {
-		s.tick(ctx, sku, log)
-		wait := jitterDuration(interval, jitter)
+		waitBase := interval
+		err := CheckSKUActive(ctx, s.DB, sku)
+		if err == nil {
+			err = s.tick(ctx, sku, log)
+		}
+		if errors.Is(err, errSKUNotAllowlisted) {
+			log.Info("tracker: sku inactive; stopping poller", "sku_id", sku.ID, "retailer", sku.Retailer)
+			return
+		}
+		if err != nil {
+			failures++
+			waitBase = backoffDuration(interval, failures, maxBackoff)
+		} else {
+			failures = 0
+		}
+		wait := jitterDuration(waitBase, jitter)
 		select {
 		case <-ctx.Done():
 			return
@@ -116,48 +152,69 @@ func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter time.D
 	}
 }
 
-func (s *Scheduler) tick(ctx context.Context, sku SKU, log *slog.Logger) {
+// CheckSKUActive verifies the persisted allowlist identity and enabled flag.
+// Fetchers that queue internally use it immediately before outbound traffic.
+func CheckSKUActive(ctx context.Context, db *sql.DB, sku SKU) error {
+	if db == nil {
+		return errors.New("tracker: cannot check sku allowlist with nil DB")
+	}
+	var active bool
+	err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			  FROM sku_allowlist
+			 WHERE id = $1
+			   AND retailer_id = $2
+			   AND external_sku = $3
+			   AND enabled
+		)
+	`, sku.ID, sku.RetailerID, sku.ExternalID).Scan(&active)
+	if err != nil {
+		return fmt.Errorf("check sku allowlist: %w", err)
+	}
+	if !active {
+		return errSKUNotAllowlisted
+	}
+	return nil
+}
+
+func (s *Scheduler) tick(ctx context.Context, sku SKU, log *slog.Logger) error {
 	traceID := uuid.NewString()
 	log = log.With("trace_id", traceID, "sku_id", sku.ID, "retailer", sku.Retailer)
 
 	pr, err := s.Pool.Pick(ctx, sku.Retailer)
 	if err != nil {
+		if pr != nil && pr.Release != nil {
+			pr.Release(proxy.Result{})
+		}
 		log.Warn("tracker: pool.Pick failed", "err", err)
-		return
+		return err
 	}
-	defer pr.Release(proxy.Result{})
+	if pr == nil || pr.Release == nil {
+		log.Error("tracker: pool.Pick returned an invalid reservation")
+		return errors.New("tracker: pool.Pick returned an invalid reservation")
+	}
+	proxyID := pr.ID
 
-	obs, err := s.Fetcher.Fetch(ctx, sku, pr)
+	obs, err := fetchAndRelease(ctx, s.Fetcher, sku, pr)
 	if err != nil {
-		pr.Release(proxy.Result{Ban: isBan(err)})
 		log.Warn("tracker: fetch failed", "err", err)
-		return
+		return err
 	}
-	pr.Release(proxy.Result{Success: true})
 
-	obsID, prevStatus, prevPrice, err := s.recordObservation(ctx, sku, obs, pr.ID)
-	if err != nil {
+	if _, err := s.recordObservation(ctx, traceID, sku, obs, proxyID); err != nil {
 		log.Error("tracker: recordObservation failed", "err", err)
-		return
+		return err
 	}
-
-	if transitioned(prevStatus, obs.Status) {
-		if err := s.emitStockTransition(ctx, traceID, sku, prevStatus, obs.Status, obs.PriceUSD, pr.ID, obsID); err != nil {
-			log.Error("tracker: emit stock-transition failed", "err", err)
-		}
-	} else if priceChanged(prevPrice, obs.PriceUSD) && obs.Status == "in_stock" {
-		if err := s.emitPriceDrop(ctx, traceID, sku, prevPrice, obs.PriceUSD, obsID); err != nil {
-			log.Error("tracker: emit price-drop failed", "err", err)
-		}
-	}
+	return nil
 }
 
-// recordObservation writes the observation row atomically alongside the
-// event outbox lookup, so a partial state can never leak.
-func (s *Scheduler) recordObservation(ctx context.Context, sku SKU, obs Observation, proxyID int64) (int64, string, *float64, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+// recordObservation serializes updates for one SKU and writes the observation
+// and any derived event in one transaction.
+func (s *Scheduler) recordObservation(ctx context.Context, traceID string, sku SKU, obs Observation, proxyID int64) (int64, error) {
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return 0, "", nil, err
+		return 0, err
 	}
 	defer func() {
 		if tx != nil {
@@ -165,18 +222,34 @@ func (s *Scheduler) recordObservation(ctx context.Context, sku SKU, obs Observat
 		}
 	}()
 
-	// Look up previous status/price for this SKU.
+	var lockedSKUID int64
+	if err := tx.QueryRowContext(ctx, `
+			SELECT id
+			  FROM sku_allowlist
+			 WHERE id = $1
+			   AND retailer_id = $2
+			   AND external_sku = $3
+			   AND enabled
+			 FOR UPDATE
+		`, sku.ID, sku.RetailerID, sku.ExternalID).Scan(&lockedSKUID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, errSKUNotAllowlisted
+		}
+		return 0, fmt.Errorf("lock sku: %w", err)
+	}
+
 	var prevStatus sql.NullString
 	var prevPrice sql.NullFloat64
 	err = tx.QueryRowContext(ctx, `
-		SELECT status, price_usd
-		  FROM observations
-		 WHERE sku_id = $1
-		 ORDER BY ts DESC
+			SELECT status, price_usd
+			  FROM observations
+			 WHERE sku_id = $1
+			   AND status <> 'unknown'
+			 ORDER BY id DESC
 		 LIMIT 1
 	`, sku.ID).Scan(&prevStatus, &prevPrice)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, "", nil, fmt.Errorf("select prev: %w", err)
+		return 0, fmt.Errorf("select prev: %w", err)
 	}
 
 	rawHash := sha256Hex(obs.Raw)
@@ -187,111 +260,108 @@ func (s *Scheduler) recordObservation(ctx context.Context, sku SKU, obs Observat
 		RETURNING id
 	`, sku.ID, proxyIDArg(proxyID), obs.Status, priceArg(obs.PriceUSD), rawHash).Scan(&obsID)
 	if err != nil {
-		return 0, "", nil, fmt.Errorf("insert observation: %w", err)
+		return 0, fmt.Errorf("insert observation: %w", err)
+	}
+
+	prev, prevP := previousObservation(prevStatus, prevPrice)
+	var env *eventbus.Envelope
+	if transitioned(prev, obs.Status) {
+		built, err := stockTransitionEnvelope(traceID, sku, prev, obs.Status, obs.PriceUSD, proxyID, obsID)
+		if err != nil {
+			return 0, fmt.Errorf("build stock transition: %w", err)
+		}
+		env = &built
+	} else if priceChanged(prevP, obs.PriceUSD) && obs.Status == "in_stock" {
+		built, err := priceDropEnvelope(traceID, sku, prevP, obs.PriceUSD, obsID)
+		if err != nil {
+			return 0, fmt.Errorf("build price drop: %w", err)
+		}
+		env = &built
+	}
+	if env != nil {
+		publish := s.publish
+		if publish == nil {
+			publish = eventbus.Publish
+		}
+		if _, err := publish(ctx, tx, *env); err != nil {
+			return 0, fmt.Errorf("publish transition: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, "", nil, err
+		return 0, err
 	}
 	tx = nil
-
-	var prev string
-	if prevStatus.Valid {
-		prev = prevStatus.String
-	}
-	var prevP *float64
-	if prevPrice.Valid {
-		v := prevPrice.Float64
-		prevP = &v
-	}
-	return obsID, prev, prevP, nil
+	return obsID, nil
 }
 
-func (s *Scheduler) emitStockTransition(ctx context.Context, traceID string, sku SKU, from, to string, price *float64, proxyID, obsID int64) error {
-	payload := map[string]any{
-		"type":            "stock-transition",
-		"event_id":        uuid.NewString(),
-		"ts_ms":           time.Now().UnixMilli(),
-		"trace_id":        traceID,
-		"idempotency_key": nil,
-		"retailer":        sku.Retailer,
-		"external_sku":    sku.ExternalID,
-		"from":            from,
-		"to":              to,
-		"price_usd":       price,
-		"proxy_id":        proxyEventArg(proxyID),
-		"observation_id":  obsID,
+func previousObservation(status sql.NullString, price sql.NullFloat64) (string, *float64) {
+	var previous string
+	if status.Valid {
+		previous = status.String
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	if !price.Valid {
+		return previous, nil
 	}
-
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
-
-	if _, err := eventbus.Publish(ctx, tx, eventbus.Envelope{
-		EventID: payload["event_id"].(string),
-		Type:    "stock-transition",
-		TsMs:    payload["ts_ms"].(int64),
-		TraceID: traceID,
-		Payload: raw,
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	tx = nil
-	return nil
+	value := price.Float64
+	return previous, &value
 }
 
-func (s *Scheduler) emitPriceDrop(ctx context.Context, traceID string, sku SKU, from, to *float64, obsID int64) error {
-	payload := map[string]any{
-		"type":            "price-drop",
-		"event_id":        uuid.NewString(),
-		"ts_ms":           time.Now().UnixMilli(),
-		"trace_id":        traceID,
-		"idempotency_key": nil,
-		"retailer":        sku.Retailer,
-		"external_sku":    sku.ExternalID,
-		"from_price_usd":  from,
-		"to_price_usd":    to,
-		"observation_id":  obsID,
+func stockTransitionEnvelope(traceID string, sku SKU, from, to string, price *float64, proxyID, obsID int64) (eventbus.Envelope, error) {
+	key := fmt.Sprintf("tracker:stock-transition:observation:%d", obsID)
+	event := events.Event_StockTransition{
+		EventId:        uuid.NewString(),
+		TsMs:           time.Now().UnixMilli(),
+		TraceId:        traceID,
+		IdempotencyKey: &key,
+		Type:           "stock-transition",
+		Retailer:       sku.Retailer,
+		ExternalSku:    sku.ExternalID,
+		From:           from,
+		To:             to,
+		PriceUsd:       price,
+		ProxyId:        proxyEventID(proxyID),
+		ObservationId:  obsID,
 	}
-	raw, err := json.Marshal(payload)
+	raw, err := json.Marshal(event)
 	if err != nil {
-		return err
+		return eventbus.Envelope{}, err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	return eventbus.Envelope{
+		EventID:        event.EventId,
+		Type:           event.Type,
+		TsMs:           event.TsMs,
+		TraceID:        event.TraceId,
+		IdempotencyKey: event.IdempotencyKey,
+		Payload:        raw,
+	}, nil
+}
+
+func priceDropEnvelope(traceID string, sku SKU, from, to *float64, obsID int64) (eventbus.Envelope, error) {
+	key := fmt.Sprintf("tracker:price-drop:observation:%d", obsID)
+	event := events.Event_PriceDrop{
+		EventId:        uuid.NewString(),
+		TsMs:           time.Now().UnixMilli(),
+		TraceId:        traceID,
+		IdempotencyKey: &key,
+		Type:           "price-drop",
+		Retailer:       sku.Retailer,
+		ExternalSku:    sku.ExternalID,
+		FromPriceUsd:   *from,
+		ToPriceUsd:     *to,
+		ObservationId:  obsID,
+	}
+	raw, err := json.Marshal(event)
 	if err != nil {
-		return err
+		return eventbus.Envelope{}, err
 	}
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
-	if _, err := eventbus.Publish(ctx, tx, eventbus.Envelope{
-		EventID: payload["event_id"].(string),
-		Type:    "price-drop",
-		TsMs:    payload["ts_ms"].(int64),
-		TraceID: traceID,
-		Payload: raw,
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	tx = nil
-	return nil
+	return eventbus.Envelope{
+		EventID:        event.EventId,
+		Type:           event.Type,
+		TsMs:           event.TsMs,
+		TraceID:        event.TraceId,
+		IdempotencyKey: event.IdempotencyKey,
+		Payload:        raw,
+	}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -314,13 +384,25 @@ func proxyIDArg(id int64) any {
 	return id
 }
 
-// proxyEventArg mirrors proxyIDArg but for JSON payloads; 0 -> nil so
-// consumers see a real null instead of a sentinel.
-func proxyEventArg(id int64) any {
+func proxyEventID(id int64) *int64 {
 	if id <= 0 {
 		return nil
 	}
-	return id
+	return &id
+}
+
+func fetchAndRelease(ctx context.Context, fetcher Fetcher, sku SKU, reservation *proxy.Proxy) (obs Observation, err error) {
+	result := proxy.Result{}
+	defer func() { reservation.Release(result) }()
+
+	obs, err = fetcher.Fetch(ctx, sku, reservation)
+	if err != nil {
+		result.Status = statusCode(err)
+		result.Ban = isBan(err)
+		return Observation{}, err
+	}
+	result.Success = true
+	return obs, nil
 }
 
 func sha256Hex(b []byte) string {
@@ -337,9 +419,29 @@ func jitterDuration(base, jitter time.Duration) time.Duration {
 	return base + offset
 }
 
+func backoffDuration(base time.Duration, failures int, maximum time.Duration) time.Duration {
+	if base <= 0 || failures <= 0 {
+		return base
+	}
+	if maximum < base {
+		maximum = base
+	}
+	delay := base
+	for range failures {
+		if delay >= maximum/2 {
+			return maximum
+		}
+		delay *= 2
+	}
+	if delay > maximum {
+		return maximum
+	}
+	return delay
+}
+
 // transitioned decides whether an observation is worth publishing as a
 // state-change event. Bootstrapping (no prior observation) is intentionally
-// NOT a transition — the operator does not want to be paged the first time
+// NOT a transition. The operator does not want to be paged the first time
 // a SKU comes online. Real transitions happen only between two known states.
 func transitioned(prev, next string) bool {
 	if prev == "" || prev == "unknown" {
@@ -363,31 +465,20 @@ func priceChanged(prev, next *float64) bool {
 // heuristic is intentionally conservative: only errors that expose an HTTP
 // status of 403/418/429 count.
 func isBan(err error) bool {
-	type statuser interface{ StatusCode() int }
-	var s statuser
-	if errors.As(err, &s) {
-		st := s.StatusCode()
-		return st == 403 || st == 418 || st == 429
+	type banSignaler interface{ BanSignal() bool }
+	var banErr banSignaler
+	if errors.As(err, &banErr) && banErr.BanSignal() {
+		return true
 	}
-	// pkg/target.HTTPError exposes .Status directly
-	type target interface{ Error() string }
-	var t target
-	if errors.As(err, &t) {
-		msg := t.Error()
-		for _, code := range []string{"status=403", "status=418", "status=429"} {
-			if len(msg) > 0 && contains(msg, code) {
-				return true
-			}
-		}
-	}
-	return false
+	status := statusCode(err)
+	return status == 403 || status == 418 || status == 429
 }
 
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
+func statusCode(err error) int {
+	type statuser interface{ StatusCode() int }
+	var statusErr statuser
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode()
 	}
-	return false
+	return 0
 }

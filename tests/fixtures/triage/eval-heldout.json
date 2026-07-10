@@ -1,0 +1,1977 @@
+{
+  "version": "v1.1.0",
+  "role": "regression",
+  "description": "Frozen adversarial regression set for triage classifier v1.1.0. It was authored independently of v1.0.0, then used to diagnose and develop v1.1.0. It is no longer out-of-sample for v1.1.0. Cases cover easy, medium, hard, adversarial, and novel signatures that should remain unclassified.",
+  "cases": [
+    {
+      "name": "raw-403-no-page-html",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_403",
+      "difficulty": "easy",
+      "human_rationale": "Plain 403 on page load with no captcha markup, block page, or retry semantics - textbook generic retailer 403 wall."
+    },
+    {
+      "name": "akamai-reference-error-403",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403 - body: \"Access Denied You don't have permission to access \\\"http://www.target.com/checkout\\\" on this server. Reference #18.91b0e317.1751641922.2f4a8c9\"",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_403",
+      "difficulty": "medium",
+      "human_rationale": "Classic Akamai static 'Access Denied / Reference #' block page - a 403 wall, not a captcha, since nothing interactive was rendered on screen."
+    },
+    {
+      "name": "403-with-live-captcha-dom",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403",
+        "playwright_step": "frame.waitForSelector: iframe[title=\"reCAPTCHA\"]",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "Akamai Bot Manager (reCAPTCHA embed)"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "difficulty": "hard",
+      "human_rationale": "Status code alone reads as 403, but the DOM snapshot shows a live reCAPTCHA challenge actually rendered - a human calls this a captcha wall, not a bare retailer_403, since there's something to solve."
+    },
+    {
+      "name": "418-teapot-sentinel",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 418,
+        "error_message": "Request failed with status code 418",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_418",
+      "difficulty": "easy",
+      "human_rationale": "418 is Target's known automation-sentinel status with no other corroborating signal - straightforward 418 bucket."
+    },
+    {
+      "name": "429-with-retry-after",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 429,
+        "error_message": "Request failed with status code 429 (Retry-After: 120)",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_429",
+      "difficulty": "easy",
+      "human_rationale": "429 with an explicit Retry-After header is a textbook rate-limit wall."
+    },
+    {
+      "name": "429-with-velocity-flag-combo",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 429,
+        "error_message": "Request failed with status code 429",
+        "playwright_step": "page.click(#addToCartButton)",
+        "profile_velocity_hit": true
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["retailer_429"],
+      "difficulty": "medium",
+      "human_rationale": "The edge returned 429, but profile_velocity_hit is also flagged for this identity on this run - the real driver is the account/profile being throttled for checkout velocity rather than a generic edge rate limit, so the velocity signal outweighs the raw status code."
+    },
+    {
+      "name": "503-origin-unavailable",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 503,
+        "error_message": "Request failed with status code 503",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_5xx",
+      "difficulty": "easy",
+      "human_rationale": "Bare 503 with no captcha or maintenance content is a generic upstream 5xx wall."
+    },
+    {
+      "name": "502-bad-gateway-mid-checkout",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 502,
+        "error_message": "Request failed with status code 502",
+        "playwright_step": "page.click(#placeOrderButton)",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_5xx",
+      "difficulty": "medium",
+      "human_rationale": "502 surfacing on the checkout submit POST rather than initial page load is less obvious but is still a plain gateway 5xx wall - no decline code or field errors accompany it, so it isn't a payment failure."
+    },
+    {
+      "name": "cloudflare-attention-required-403",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403 - page.title() returned \"Attention Required! | Cloudflare\"",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_403",
+      "difficulty": "medium",
+      "human_rationale": "'Attention Required' is Cloudflare's branded JS-challenge interstitial, but no captcha widget is present in the DOM snapshot - it's still just a 403 wall, not a captcha, despite the alarming page title."
+    },
+    {
+      "name": "403-captcha-script-tag-not-rendered",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false,
+        "captcha_provider": "Akamai Bot Manager"
+      },
+      "expected_bucket": "retailer_403",
+      "acceptable_also": ["captcha_wall_akamai"],
+      "difficulty": "medium",
+      "human_rationale": "A captcha vendor fingerprint fired from a static script tag in the response body, but dom_snapshot_contains_captcha is false - no interactive challenge ever mounted on the page, so this reads as a plain 403 wall despite the populated captcha_provider field."
+    },
+    {
+      "name": "novel-451-legal-block",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 451,
+        "error_message": "Request failed with status code 451 Unavailable For Legal Reasons",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "A 451 geo/legal block has never appeared in this stack's known taxonomy and maps to no defined bucket - genuinely novel, needs human triage rather than forced classification."
+    },
+    {
+      "name": "403-unknown-vendor-datadome",
+      "family": "http-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403 - body: \"This request has been blocked by DataDome. Ray: dd-8827f4a1-b3c2-4e91\"",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "DataDome is not part of Spotter's known Akamai/F5-Shape anti-bot stack for this retailer - an unfamiliar vendor block page like this is a genuinely new signature that shouldn't be auto-bucketed into retailer_403 just because the status code superficially matches."
+    },
+    {
+      "name": "akamai-block-page-reference-number",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://www.target.com/co-cart - response body contains \"Access Denied\" / \"Reference #18.b3d9317.1751643812.2a1f0c3\"",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "difficulty": "easy",
+      "human_rationale": "Textbook Akamai bot-manager deny page: 403 plus the 'Reference #' format Akamai always emits, and provider is directly confirmed."
+    },
+    {
+      "name": "akamai-sensor-interstitial-blocks-add-to-cart",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: Timeout 30000ms exceeded waiting for locator('#addToCartButton') - page replaced with Akamai Bot Manager interstitial (div#ak_js_challenge, hidden input name=\"sensor_data\" present)",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "difficulty": "easy",
+      "human_rationale": "Confirmed Akamai sensor_data challenge DOM swapped in place of the real page; clean single-signal case."
+    },
+    {
+      "name": "akamai-sec-path-no-provider-tag",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "frame.waitForSelector: Target closed - response headers included 'x-akamai-transformed', body served from /_sec/cp_challenge/89f3a1.html before frame detached",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": true
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "difficulty": "medium",
+      "human_rationale": "captcha_provider wasn't auto-populated (solver never got invoked before the frame died), but the /_sec/cp_challenge/ path and x-akamai-transformed header are Akamai's own fingerprint, so a human still calls this Akamai."
+    },
+    {
+      "name": "shape-sensor-cookie-injection-failure",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "page.evaluate: Execution context was destroyed - F5 Shape sensor injection (_bazadebezolkohpepadr cookie) failed to initialize before add-to-cart POST; response body 'shape_challenge_required'",
+        "playwright_step": "page.evaluate",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape",
+      "difficulty": "easy",
+      "human_rationale": "Confirmed Shape/F5 sensor cookie and explicit 'shape_challenge_required' body - unambiguous single-vendor signature."
+    },
+    {
+      "name": "shape-hidden-telemetry-field-silent-block",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.fill: Timeout 15000ms exceeded waiting for locator('input[name=\"shape_sensor_data\"]') to be visible - hidden telemetry field never populated after 3 retries; page subsequently redirected to /blocked?reason=automated_traffic",
+        "playwright_step": "locator.fill",
+        "dom_snapshot_contains_captcha": false,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape",
+      "acceptable_also": ["dom_hydration_race"],
+      "difficulty": "hard",
+      "human_rationale": "Surface symptom (a locator.fill timeout on a hidden field) reads exactly like a dom_hydration_race, but the field name and the /blocked?reason=automated_traffic redirect are Shape/F5's device-fingerprinting mechanism silently failing headless clients - this is a bot wall, not a timing bug."
+    },
+    {
+      "name": "akamai-plaintext-403-no-widget",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403 - body: \"Access Denied\\nYou don't have permission to access \\\"http://www.target.com/co-checkout\\\" on this server.\\nReference #18.7f2a5c17.1751644022.4b8e9a1\"",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_403",
+      "acceptable_also": ["captcha_wall_akamai"],
+      "difficulty": "adversarial",
+      "human_rationale": "No interactive captcha widget rendered. The static Access Denied body may be Akamai-generated, but the observable failure is a plain 403 wall rather than an active challenge."
+    },
+    {
+      "name": "shape-solved-then-session-timeout",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: Timeout 30000ms exceeded waiting for locator('#continue-btn') - CapMonster solved Shape interstitial after 42s, but subsequent request returned \"Your session has expired, please sign in again\" banner",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": false,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "session_expired",
+      "acceptable_also": ["captcha_wall_shape"],
+      "difficulty": "adversarial",
+      "human_rationale": "The Shape challenge was actually solved successfully by the solver; the real terminal failure is that the 42-second solve time let the session/cart token expire. Tagging this captcha_wall_shape would miss the true root cause - the captcha was a contributing delay, not the failure itself."
+    },
+    {
+      "name": "akamai-2captcha-unsolvable-after-retries",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "2Captcha task result: ERROR_CAPTCHA_UNSOLVABLE after 3 attempts - Akamai sec-cpt challenge at /_sec/cp_challenge/89f3.html never cleared; locator.waitFor: Timeout 45000ms exceeded",
+        "playwright_step": "locator.waitFor",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "difficulty": "medium",
+      "human_rationale": "Solver-side exhaustion (ERROR_CAPTCHA_UNSOLVABLE) is just why the wall wasn't cleared; the root failure is still Akamai's sec-cpt challenge itself."
+    },
+    {
+      "name": "perimeterx-human-verify-interstitial",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Element is not attached to the DOM - page body replaced by PerimeterX 'Please verify you are a human' interstitial (div#px-captcha, cookie '_pxhd' present); locator.click failed",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "perimeterx"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "medium",
+      "should_be_unclassified": true,
+      "human_rationale": "PerimeterX/HUMAN is a clearly identified, real bot-wall vendor, but it's neither Akamai nor Shape and there is no PerimeterX bucket in this taxonomy - honestly novel for this classifier, should not be forced into captcha_wall_akamai just because it's also a captcha wall."
+    },
+    {
+      "name": "datadome-geo-captcha-iframe",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "frame.waitForSelector: Target closed - iframe src 'https://geo.captcha-delivery.com/captcha/?initialCid=AHrlqAAAAAMA...' (DataDome) failed to resolve before navigation aborted",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "datadome"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "medium",
+      "should_be_unclassified": true,
+      "human_rationale": "DataDome is unambiguously identified by the geo.captcha-delivery.com iframe host, but this stack has never encountered DataDome on Target checkout before and there's no matching bucket - correctly left unclassified pending taxonomy update."
+    },
+    {
+      "name": "unexpected-recaptcha-v2-on-checkout",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: Timeout 30000ms exceeded waiting for locator('#placeOrder') - page shows Google reCAPTCHA v2 checkbox iframe (src contains '/recaptcha/api2/anchor') injected into #checkout-challenge-container",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "recaptcha_v2"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "dom_snapshot_contains_captcha=true could tempt a naive rule into defaulting to captcha_wall_akamai just because 'a captcha exists,' but the iframe is unmistakably Google reCAPTCHA - a vendor never before seen on this flow and not one of the two named captcha buckets, so unclassified is the honest call. Good stress test against keyword-only captcha routing."
+    },
+    {
+      "name": "hcaptcha-script-blocked-never-rendered",
+      "family": "captcha-walls",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "frame.waitForSelector: Target closed - hCaptcha iframe (src contains 'newassets.hcaptcha.com') requested but never rendered; console: 'Failed to load resource: net::ERR_BLOCKED_BY_CLIENT' for hcaptcha script",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": false,
+        "captcha_provider": "hcaptcha"
+      },
+      "expected_bucket": "unclassified",
+      "acceptable_also": ["iframe_load_failed"],
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "Genuinely ambiguous between an iframe_load_failed network signal and an attempted captcha wall - the hCaptcha request URL identifies the vendor's intent even though the widget never rendered. Since hCaptcha has no bucket and the DOM never showed a live challenge, unclassified is more honest than forcing either label."
+    },
+    {
+      "name": "stripe-card-declined-generic",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Your card was declined.",
+        "playwright_step": "locator.click: #place-order-btn -> awaiting charge response",
+        "payment_decline_code": "card_declined",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "easy",
+      "human_rationale": "Textbook Stripe generic decline code with 402 and no other competing signals."
+    },
+    {
+      "name": "stripe-insufficient-funds",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Your card has insufficient funds.",
+        "playwright_step": "page.waitForResponse: POST /payments/v1/charges -> 402",
+        "payment_decline_code": "insufficient_funds",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "easy",
+      "human_rationale": "Canonical insufficient_funds decline code, unambiguous single-signal case."
+    },
+    {
+      "name": "stripe-do-not-honor-bank-decline",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Your card was declined. Please contact your bank for more information.",
+        "playwright_step": "locator.click: submitting payment on /checkout/review",
+        "payment_decline_code": "do_not_honor",
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "payment_declined",
+      "acceptable_also": ["account_flagged"],
+      "difficulty": "medium",
+      "human_rationale": "do_not_honor is a generic issuer-side decline but is also the code banks use when their own fraud heuristics trip, so it plausibly overlaps with account-level flagging without more context."
+    },
+    {
+      "name": "gift-card-zero-balance",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Gift card balance is $0.00. This card cannot be used for this purchase.",
+        "playwright_step": "locator.textContent: '#giftcard-balance-error'",
+        "payment_decline_code": "gift_card_zero",
+        "field_errors": {
+          "gift_card_number": "Insufficient balance on gift card."
+        }
+      },
+      "expected_bucket": "payment_gift_card_zero_balance",
+      "difficulty": "easy",
+      "human_rationale": "Explicit $0.00 balance message plus matching decline code is the clearest possible signature for this bucket."
+    },
+    {
+      "name": "gift-card-partial-insufficient-balance",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Your gift card balance ($5.32) is insufficient to cover this purchase ($87.42). Please add another payment method.",
+        "playwright_step": "locator.click: #apply-giftcard-btn -> validation failed",
+        "payment_decline_code": "gift_card_insufficient_funds",
+        "field_errors": {
+          "gift_card_number": "Insufficient balance."
+        }
+      },
+      "expected_bucket": "payment_gift_card_zero_balance",
+      "difficulty": "medium",
+      "human_rationale": "Balance is nonzero but still short of the order total; a rule keyed strictly on '$0.00' could miss this, though it still belongs with the gift-card-balance family rather than a generic card decline."
+    },
+    {
+      "name": "prepaid-debit-not-supported",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "This card type is not supported for this transaction. Prepaid and gift cards may not be used for pre-order items.",
+        "playwright_step": "locator.click: #place-order-btn -> payment rejected",
+        "payment_decline_code": "card_not_supported"
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "medium",
+      "human_rationale": "Message references a business rule (pre-order restriction) rather than typical decline mechanics, making it read more like a checkout/business-logic rejection than a classic card decline."
+    },
+    {
+      "name": "avs-billing-zip-mismatch",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "We couldn't verify your billing address. Please check that it matches your card statement.",
+        "playwright_step": "locator.click: #place-order-btn -> AVS check failed",
+        "payment_decline_code": "avs_failure",
+        "field_errors": {
+          "billing_zip": "Billing zip code does not match card issuer records."
+        }
+      },
+      "expected_bucket": "payment_declined",
+      "acceptable_also": ["shipping_address_rejected"],
+      "difficulty": "medium",
+      "human_rationale": "AVS validates the card's billing address, not the shipping destination, so it belongs with payment declines, but the wording is easy to confuse with a shipping-address rejection."
+    },
+    {
+      "name": "cvv-security-code-mismatch",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Your card's security code is incorrect.",
+        "playwright_step": "locator.click: #place-order-btn -> CVC check failed",
+        "payment_decline_code": "incorrect_cvc",
+        "field_errors": {
+          "cvv": "CVV does not match."
+        }
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "medium",
+      "human_rationale": "Clear CVC-mismatch decline code with a matching field-level error; standard payment decline pattern."
+    },
+    {
+      "name": "3ds-authentication-required-normal",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Additional authentication is required by your bank to complete this purchase.",
+        "playwright_step": "frame.waitForSelector: iframe[name=\"stripe-challenge-frame\"] -> loaded, awaiting OTP entry",
+        "payment_decline_code": "authentication_required",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "three_ds_challenge",
+      "difficulty": "medium",
+      "human_rationale": "authentication_required decline code plus a Stripe-style challenge iframe is the standard 3DS/ACS handoff signature."
+    },
+    {
+      "name": "3ds-challenge-iframe-timeout",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "frame.waitForSelector: Timeout 30000ms exceeded waiting for locator('iframe[name=\"stripe-challenge-frame\"]') to be visible",
+        "playwright_step": "frame.waitForSelector: iframe[name=\"stripe-challenge-frame\"]",
+        "payment_decline_code": "authentication_required",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "three_ds_challenge",
+      "acceptable_also": ["iframe_load_failed", "playwright_timeout"],
+      "difficulty": "hard",
+      "human_rationale": "The raw signal is just a generic iframe-never-rendered timeout; only the accompanying authentication_required decline code and known 3DS frame name distinguish it from a plain iframe/timeout bug."
+    },
+    {
+      "name": "http200-decline-in-body",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "POST /payments/v1/authorize returned 200 OK with body {\"outcome\":{\"type\":\"issuer_declined\",\"decline_code\":\"do_not_honor\"}}",
+        "playwright_step": "page.waitForResponse: POST /payments/v1/authorize",
+        "payment_decline_code": "do_not_honor"
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "adversarial",
+      "human_rationale": "The transport layer reports success (200) while the real decline is nested in the JSON body; a rule anchored on http_status alone would badly misroute this as a non-failure."
+    },
+    {
+      "name": "novel-proprietary-risk-engine-block",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Transaction blocked by risk engine: risk_score_exceeded (score=94, threshold=80). Please try a different payment method or contact support.",
+        "playwright_step": "page.waitForResponse: POST /payments/v1/authorize -> 402",
+        "payment_decline_code": "risk_score_exceeded",
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "risk_score_exceeded is not a standard Stripe decline code nor an account-lock message we've seen before; forcing it into payment_declined or account_flagged would be a guess rather than a grounded label."
+    },
+    {
+      "name": "novel-issuer-system-outage",
+      "family": "payment",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 502,
+        "error_message": "processor_error: issuer_unavailable (reason_code=91). The card issuer's system is temporarily unable to process this transaction.",
+        "playwright_step": "page.waitForResponse: POST /payments/v1/authorize -> 502",
+        "payment_decline_code": "issuer_unavailable"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "Sits at the intersection of a payment decline, an upstream issuer outage, and a 5xx gateway error; no prior example ties this exact multi-domain signature to one bucket, so it's honestly novel."
+    },
+    {
+      "name": "pw-timeout-atc-click-hidden-button",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "locator.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator(\"button[data-test='shippingPointCheckoutButton']\") to be visible\n  - locator resolved to hidden <button data-test=\"shippingPointCheckoutButton\">\n  - element is not visible - waiting...",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "playwright_timeout",
+      "difficulty": "easy",
+      "human_rationale": "Plain click timeout waiting for a hidden button with no captcha, iframe, or re-render signal in the log - ordinary UI slowness."
+    },
+    {
+      "name": "dom-hydration-detach-after-click",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "locator.click: Element is not attached to the DOM\n=========================== logs ===========================\nwaiting for element to be visible, enabled and stable\nelement is not stable - waiting...\nelement was detached from the DOM, retrying click action",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "dom_hydration_race",
+      "difficulty": "easy",
+      "human_rationale": "'Not attached to the DOM' plus a detach-then-retry log is the fingerprint of a same-page React re-render, not a timeout or iframe issue."
+    },
+    {
+      "name": "stripe-card-iframe-target-closed",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "frame.waitForSelector: Target closed\n=========================== logs ===========================\nwaiting for frame[name=\"stripe_checkout_app\"] selector \"input[name='cardnumber']\" to be visible",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "iframe_load_failed",
+      "difficulty": "medium",
+      "human_rationale": "Frame closed while waiting inside a named payment iframe - a clean iframe lifecycle failure distinct from a same-document DOM race."
+    },
+    {
+      "name": "akamai-sensor-frame-hang-no-widget",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "frame.waitForSelector: Timeout 20000ms exceeded.\n=========================== logs ===========================\nwaiting for frame[url=/_sec/cp_challenge/*] selector 'body' to be visible\n  - frame navigated to about:blank\n  - frame navigated to https://www.target.com/_sec/cp_challenge/index.html",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "iframe_load_failed",
+      "acceptable_also": ["captcha_wall_akamai"],
+      "difficulty": "hard",
+      "human_rationale": "URL parks on an Akamai challenge path so a naive rule might call this captcha_wall_akamai, but dom_snapshot_contains_captcha is false - no challenge widget ever rendered, so the honest read is a stalled iframe load."
+    },
+    {
+      "name": "timeout-text-masks-hydration-race",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "locator.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator(\"[data-test='addToCartButton']\") to be visible\n  - locator resolved to <button data-test=\"addToCartButton\">\n  - element is not attached to the DOM\n  - retrying click action\n    - waiting 20ms\n    - waiting for element to be visible, enabled and stable\n  - element is not attached to the DOM\n  - retrying click action",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "dom_hydration_race",
+      "acceptable_also": ["playwright_timeout"],
+      "difficulty": "hard",
+      "human_rationale": "Top-line message says 'Timeout 30000ms exceeded' which a string-matcher would call playwright_timeout, but the repeated detach/retry lines underneath show the real cause is a DOM re-render invalidating the element reference."
+    },
+    {
+      "name": "captcha-overlay-behind-generic-click-timeout",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "locator.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator(\"button:has-text('Place your order')\") to be visible\n  - locator resolved to hidden <button>\n  - element is not visible - waiting...",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape",
+      "acceptable_also": ["playwright_timeout"],
+      "difficulty": "adversarial",
+      "human_rationale": "Error text alone reads as a generic click timeout, but dom_snapshot_contains_captcha=true with captcha_provider=shape shows an F5/Shape overlay is actually blocking the button - the structured signal must override the surface log wording."
+    },
+    {
+      "name": "card-fields-iframe-detached-clean",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "frame.click: Frame was detached\n=========================== logs ===========================\nwaiting for frame[name=\"card-fields-iframe\"] locator(\"#cardNumber\") to be visible",
+        "playwright_step": "frame.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "iframe_load_failed",
+      "difficulty": "easy",
+      "human_rationale": "'Frame was detached' targeting a named payment iframe is an unambiguous iframe lifecycle failure with no other competing signal."
+    },
+    {
+      "name": "shadow-dom-selector-zero-match",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "locator.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator(\"redsky-checkout-cta >>> button.add-to-cart\") to be visible\n  - locator resolved to 0 elements",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "parser_regression",
+      "acceptable_also": ["playwright_timeout", "dom_hydration_race"],
+      "difficulty": "hard",
+      "human_rationale": "'Resolved to 0 elements' on a shadow-DOM piercing selector means the underlying web-component markup changed and the hardcoded selector no longer matches anything - a persistent selector/parser regression, not a transient timing race, even though it still surfaces as a timeout."
+    },
+    {
+      "name": "page-crashed-mid-checkout-click",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "Page crashed!\n=========================== logs ===========================\npage.click: Target crashed",
+        "playwright_step": "page.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "A renderer-process crash mid-flow is an infra/browser fault with no DOM, timing, or anti-bot signal attached - it doesn't fit any defined bucket and should be routed to a human instead of force-mapped."
+    },
+    {
+      "name": "browser-context-closed-during-navigation",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "browserContext.newPage: Target page, context or browser has been closed\n=========================== logs ===========================\nnavigating to \"https://www.target.com/co-cart\", waiting until \"load\"",
+        "playwright_step": "browserContext.newPage",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "The browser context closing out from under an in-flight navigation (likely a worker OOM-kill) is a novel infra failure with no page content ever observed - no DOM/network/anti-bot bucket honestly fits."
+    },
+    {
+      "name": "pdp-hydration-mismatch-detach-retry",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "locator.click: Element is not attached to the DOM\n=========================== logs ===========================\nwaiting for element to be visible, enabled and stable\nelement is not stable - waiting...\nelement was detached from the DOM, retrying",
+        "playwright_step": "locator.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "dom_hydration_race",
+      "difficulty": "easy",
+      "human_rationale": "'Not stable' followed by detachment/retry on the PDP add-to-cart button is the same-page re-render hydration fingerprint, cleanly separate from iframe or captcha causes."
+    },
+    {
+      "name": "nav-timeout-redirects-to-signin",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "http_status": 200,
+        "error_message": "page.waitForURL: Timeout 15000ms exceeded.\n=========================== logs ===========================\nwaiting for navigation to \"**/co-cart\" until \"load\"\n  - navigated to \"https://www.target.com/account/signin?ref=checkout_timeout\"",
+        "playwright_step": "page.waitForURL",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "session_expired",
+      "acceptable_also": ["playwright_timeout"],
+      "difficulty": "hard",
+      "human_rationale": "Surface error is a Playwright navigation timeout, but the log shows the page actually redirected to /account/signin before the wait expired, meaning the checkout session died mid-flow - a naive matcher on 'Timeout ... exceeded' would mislabel this as playwright_timeout."
+    },
+    {
+      "name": "3ds-challenge-iframe-detached",
+      "family": "browser-dom",
+      "evidence": {
+        "retailer": "target.com",
+        "error_message": "frame.waitForSelector: Frame was detached\n=========================== logs ===========================\nwaiting for frame[url=/3ds/challenge*] selector 'iframe#challengeFrame' to be visible",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "three_ds_challenge",
+      "acceptable_also": ["iframe_load_failed"],
+      "difficulty": "medium",
+      "human_rationale": "The error text alone is a generic iframe-detached fault, but the frame URL is the issuer's 3DS challenge endpoint, so the realistic read is the 3DS step tearing down/timing out rather than an unrelated checkout iframe bug."
+    },
+    {
+      "name": "session-expired-signin-again-401",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 401,
+        "error_message": "Your session has expired. Please sign in again to continue.",
+        "playwright_step": "locator.click: [data-test=placeOrderBtn]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "session_expired",
+      "difficulty": "easy",
+      "human_rationale": "Textbook explicit session-expiry copy with a 401 at the final submit step - no confounding signals."
+    },
+    {
+      "name": "session-expired-jwt-midpayment",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 401,
+        "error_message": "Unauthorized: auth token expired while fetching /checkout/payment-methods",
+        "playwright_step": "frame.waitForResponse: /checkout/payment-methods",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "session_expired",
+      "difficulty": "medium",
+      "human_rationale": "No user-facing 'sign in again' copy, but the JWT/token-expiry signature mid-payment-call is a session expiry, not a generic auth failure."
+    },
+    {
+      "name": "account-flagged-guest-services-hold",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "We're unable to proceed with your order at this time. Please contact Guest Services for assistance.",
+        "playwright_step": "locator.waitFor: [data-test=checkout-confirmation]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "account_flagged",
+      "difficulty": "easy",
+      "human_rationale": "Canonical account-hold copy ('unable to proceed with your order') pointing to manual review, not a bot wall or payment decline."
+    },
+    {
+      "name": "order-block-page-with-akamai-chrome",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Your order could not be completed at this time. Support reference: 8f3a2c1e-91b4-akmai",
+        "playwright_step": "page.waitForNavigation: /order-review",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "acceptable_also": ["account_flagged"],
+      "difficulty": "adversarial",
+      "human_rationale": "Copy reads like an account-hold message, but the DOM actually renders Akamai bot-manager challenge furniture and a support reference matching Akamai's format - a naive text-matcher on 'order could not be completed' would wrongly call this account_flagged when it's really a bot wall skinned as an order page."
+    },
+    {
+      "name": "otp-gate-sms-code-entry",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Enter the 6-digit verification code sent to the phone number ending in **89 to continue checkout.",
+        "playwright_step": "locator.waitFor: input[name='otp-code']",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "otp_gate",
+      "difficulty": "easy",
+      "human_rationale": "Explicit SMS one-time-code entry prompt blocking checkout progression."
+    },
+    {
+      "name": "otp-gate-timeout-on-code-input",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "locator.fill: Timeout 30000ms exceeded waiting for element to be visible: input#verification-code",
+        "playwright_step": "locator.fill: input#verification-code",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "otp_gate",
+      "acceptable_also": ["playwright_timeout"],
+      "difficulty": "medium",
+      "human_rationale": "Surface text is a generic Playwright timeout, but the target locator name (#verification-code) reveals the real blocker is an OTP gate whose input never rendered - requires reading the selector, not just the error string."
+    },
+    {
+      "name": "profile-velocity-checkout-attempts",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Too many checkout attempts detected on this profile within a short window. Please try again later.",
+        "playwright_step": "locator.click: #submit-order",
+        "profile_velocity_hit": true
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "difficulty": "easy",
+      "human_rationale": "Explicit velocity-throttle copy plus profile_velocity_hit=true flag agree cleanly."
+    },
+    {
+      "name": "velocity-hit-disguised-as-identity-check",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "For your security, please verify your identity before continuing.",
+        "playwright_step": "locator.waitFor: [data-test=identity-verify-modal]",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": true
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["otp_gate"],
+      "difficulty": "hard",
+      "human_rationale": "The modal's 'verify your identity' language superficially matches otp_gate phrasing, but the profile_velocity_hit=true flag is the actual triggering signal (a throttle response dressed as an identity check), not a real code-entry OTP flow."
+    },
+    {
+      "name": "session-timeout-440-with-shape-interstitial",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 440,
+        "error_message": "Session has timed out due to inactivity. Please log in again to resume checkout.",
+        "playwright_step": "page.goto: /checkout",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "session_expired",
+      "acceptable_also": ["captcha_wall_shape"],
+      "difficulty": "adversarial",
+      "human_rationale": "HTTP 440 plus explicit session-timeout copy is the true root cause; the co-occurring Shape interstitial is incidental (rendered on the re-auth redirect) rather than the actual blocker, but a naive classifier keying off captcha_provider alone would misfire to captcha_wall_shape."
+    },
+    {
+      "name": "account-locked-email-link-not-otp",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Your account has been temporarily locked due to unusual activity. Check your email for a link to restore access.",
+        "playwright_step": "page.waitForSelector: [data-test=account-locked-banner]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "account_flagged",
+      "acceptable_also": ["otp_gate"],
+      "difficulty": "hard",
+      "human_rationale": "The word 'verification' tempts an otp_gate label, but this is an email-link account lockout ('unusual activity', account locked), a distinct flow from in-page code entry - the discriminator is link-based recovery vs. code-entry gate."
+    },
+    {
+      "name": "unclassified-cart-lock-conflict",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 409,
+        "error_message": "Cart conflict: another active session holds a lock on this cart (lock_id=7f2e9a3c). Release the lock and retry.",
+        "playwright_step": "page.waitForResponse: /cart/lock-status",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "A multi-session cart-locking mechanism is a novel signature - it isn't a session expiry, account hold, OTP gate, or velocity hit, and no existing bucket cleanly covers cross-session resource locking; needs a new taxonomy entry rather than a forced fit."
+    },
+    {
+      "name": "unclassified-id-upload-identity-proofing",
+      "family": "session-account-otp",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "To protect your account, please upload a photo of your government-issued ID to verify your identity.",
+        "playwright_step": "locator.waitFor: [data-test=id-upload-dropzone]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "Document-upload identity proofing is structurally different from otp_gate (code entry) and account_flagged (hold/lock messaging) - never-seen gate type that a human triager would flag as needing a new bucket rather than jamming into otp_gate."
+    },
+    {
+      "name": "po-box-rejected-standard-shipping",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 400,
+        "error_message": "Address validation failed: PO Box addresses are not accepted for the selected shipping method.",
+        "playwright_step": "locator.click: [data-test='shipping-continue-button']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.address1": "PO Box addresses are not accepted for standard shipping"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "easy",
+      "human_rationale": "Explicit field_errors entry naming PO Box rejection on address1 is a textbook shipping_address_rejected signature."
+    },
+    {
+      "name": "apartment-unit-required",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 422,
+        "error_message": "Address validation failed: missing secondary address information (apt/suite/unit).",
+        "playwright_step": "locator.click: [data-test='save-address-btn']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.address2": "Apartment or unit number is required for this address"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "easy",
+      "human_rationale": "field_errors on address2 explicitly demanding a unit number is a clean, unambiguous address-form rejection."
+    },
+    {
+      "name": "zip-not-serviceable",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 409,
+        "error_message": "Shipping unavailable: ZIP 99950 is outside the delivery area for Standard Shipping on this item.",
+        "playwright_step": "frame.waitForSelector: [data-test='fulfillment-options']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.zip": "This ZIP code is not serviceable for the selected fulfillment option"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "easy",
+      "human_rationale": "ZIP-keyed field_errors plus an explicit 'outside delivery area' message is a canonical serviceability rejection."
+    },
+    {
+      "name": "usps-normalization-suggested-correction",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 400,
+        "error_message": "USPS address validation returned a suggested correction; the entered address could not be standardized as-is.",
+        "playwright_step": "locator.click: [data-test='use-suggested-address']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.address1": "Address could not be standardized. Did you mean: 123 MAIN ST APT 4B?"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "easy",
+      "human_rationale": "Classic USPS normalization mismatch with a suggested-correction prompt, unambiguously an address rejection."
+    },
+    {
+      "name": "region-gating-apo-fpo-territory",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 400,
+        "error_message": "Some items in your cart cannot be shipped to APO/FPO or U.S. territory addresses.",
+        "playwright_step": "locator.click: [data-test='place-order-btn']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.state": "Selected region is restricted for one or more items in this order"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "easy",
+      "human_rationale": "State/region-keyed field_errors plus explicit APO/FPO/territory restriction language cleanly fits region-gating rejection."
+    },
+    {
+      "name": "buried-address-error-no-field-errors",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 400,
+        "error_message": "checkout.completeOrder failed: {\"code\":\"ADDRESS_UNCONFIRMED\",\"message\":\"We couldn't verify your shipping address. Please double-check it and try again.\"}",
+        "playwright_step": "locator.click: [data-test='placeOrderButton']",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "medium",
+      "human_rationale": "No structured field_errors are populated; the rejection is only recoverable by parsing the embedded JSON code/message inside the generic error_message string."
+    },
+    {
+      "name": "zip-plus4-malformed-render-typeerror",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "TypeError: Cannot read properties of undefined (reading 'estimatedDelivery') at ShippingOptions.render",
+        "playwright_step": "page.waitForSelector: [data-test='shipping-options-list']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.zip": "Invalid ZIP+4 format entered"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "medium",
+      "human_rationale": "Surface signature is a front-end TypeError that looks like parser_regression/dom_hydration_race, but the accompanying zip field_errors entry shows the crash was caused by upstream address/ZIP validation returning malformed data - root cause is address rejection, not a rendering bug."
+    },
+    {
+      "name": "address-service-upstream-timeout-500",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 500,
+        "error_message": "500 Internal Server Error: POST /api/checkout/v2/validate_address - upstream timeout from address-verification-service",
+        "playwright_step": "page.waitForResponse: /api/checkout/v2/validate_address",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_5xx",
+      "acceptable_also": ["shipping_address_rejected"],
+      "difficulty": "hard",
+      "human_rationale": "A 500 with 'upstream timeout' is a genuine backend infra failure (retailer_5xx), not a user-facing address rejection, despite the URL path containing 'validate_address' - no field_errors were ever returned, so there's nothing to reject; a naive keyword rule keying on 'address' would likely mislabel this."
+    },
+    {
+      "name": "avs-mismatch-shipping-vs-billing",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Your card was declined: AVS mismatch between shipping address and card billing address on file.",
+        "playwright_step": "locator.click: [data-test='submit-payment-btn']",
+        "dom_snapshot_contains_captcha": false,
+        "payment_decline_code": "avs_failure",
+        "field_errors": {
+          "shipping.address1": "Shipping address does not match the billing address for this card; update the address or choose another payment method"
+        }
+      },
+      "expected_bucket": "payment_declined",
+      "acceptable_also": ["shipping_address_rejected"],
+      "difficulty": "hard",
+      "human_rationale": "The processor supplied the typed avs_failure decline code, which is the canonical cause. The shipping field error remains a defensible alternate because correcting the address may resolve it."
+    },
+    {
+      "name": "flagged-shipping-address-reshipper",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Unable to complete checkout: shipping address restricted for this order.",
+        "playwright_step": "locator.click: [data-test='place-order-btn']",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": true,
+        "field_errors": {
+          "shipping.address1": "This shipping address has been flagged and cannot be used for this order"
+        }
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["shipping_address_rejected", "account_flagged"],
+      "difficulty": "hard",
+      "human_rationale": "The typed profile_velocity_hit signal means the worker rejected this attempt before checkout. Shipping and account text may describe stale context, so they remain alternates rather than the primary cause."
+    },
+    {
+      "name": "session-expired-wording-masking-zip-reverify",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 401,
+        "error_message": "Your session has timed out. Please review your shipping address and sign in again to continue.",
+        "playwright_step": "frame.waitForSelector: [data-test='order-summary']",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "shipping.zip": "We could not confirm this ZIP+4; please re-enter your address"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "acceptable_also": ["session_expired"],
+      "difficulty": "adversarial",
+      "human_rationale": "HTTP 401 and explicit 'session has timed out' wording point straight at session_expired, but the zip-keyed field_errors entry and the instruction to re-enter shipping info reveal the real trigger was a failed address re-verification, not auth expiry - a keyword-matching rule on 'session'/401 would mislabel this."
+    },
+    {
+      "name": "novel-limited-availability-delivery-zone-banner",
+      "family": "shipping-address",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "This delivery zone is currently in limited availability. Join the waitlist for updates on your area.",
+        "playwright_step": "locator.waitFor: [data-test='delivery-zone-banner']",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "Never-before-seen copy ('limited availability delivery zone', 'join the waitlist') with HTTP 200 and no field_errors gives no confident signal whether this is a ZIP-serviceability rejection, an A/B-tested banner, or a soft feature-gate rollout - a careful human triager would flag this as unclassified pending confirmation rather than force it into shipping_address_rejected."
+    },
+    {
+      "name": "connect-etimedout-nav-target",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "connect ETIMEDOUT 23.211.4.87:443",
+        "playwright_step": "page.goto: https://www.target.com/checkout"
+      },
+      "expected_bucket": "network_partition",
+      "difficulty": "easy",
+      "human_rationale": "Plain TCP connect timeout to the retailer's own IP with no proxy-layer or ban signature present - textbook transport partition."
+    },
+    {
+      "name": "proxy-403-ip-range-blocked",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "ProxyError: 403 Forbidden - IP range 154.16.42.0/24 blocked (Webshare abuse report: datacenter ASN flagged)",
+        "playwright_step": "request via configured HTTP proxy tunnel"
+      },
+      "expected_bucket": "proxy_ban_subnet",
+      "difficulty": "easy",
+      "human_rationale": "The proxy provider itself returns explicit subnet/ASN ban language - unambiguous proxy-layer block, not a retailer or transport issue."
+    },
+    {
+      "name": "socket-hangup-checkout-submit",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Error: socket hang up (ECONNRESET)",
+        "playwright_step": "page.waitForResponse: POST /api/checkout/submit"
+      },
+      "expected_bucket": "network_partition",
+      "difficulty": "medium",
+      "human_rationale": "Mid-request connection drop with no proxy response code or WAF fingerprint attached - generic transport partition."
+    },
+    {
+      "name": "tunnel-403-ip-reputation-block",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "tunneling socket could not be established, cause=connect ECONNREFUSED: statusCode=403 {\"code\":\"IP_REPUTATION_BLOCK\",\"provider\":\"webshare\",\"message\":\"exit node blacklisted by upstream WAF\"}",
+        "playwright_step": "browser.newContext: establishing proxy tunnel"
+      },
+      "expected_bucket": "proxy_ban_subnet",
+      "difficulty": "medium",
+      "human_rationale": "Proxy layer explicitly reports a reputation-blacklist code for its own exit node, distinguishing it from a retailer-side WAF block."
+    },
+    {
+      "name": "tunnel-407-bare-auth-failure",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 407,
+        "error_message": "tunneling socket could not be established, statusCode=407",
+        "playwright_step": "browser.newContext: establishing proxy tunnel"
+      },
+      "expected_bucket": "proxy_ban_subnet",
+      "acceptable_also": ["unclassified"],
+      "difficulty": "hard",
+      "human_rationale": "A bare 407 could just as easily mean stale/rotated proxy credentials (a config issue) as an actual reputation ban; the taxonomy has no dedicated auth-failure bucket so proxy_ban_subnet is the closest defensible fit, but it's genuinely ambiguous without more evidence."
+    },
+    {
+      "name": "epipe-payment-post",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Error: write EPIPE",
+        "playwright_step": "page.click: button[data-test=\"submit-payment\"]"
+      },
+      "expected_bucket": "network_partition",
+      "difficulty": "medium",
+      "human_rationale": "Broken pipe while writing the request body mid-submit, with no ban or auth signature present, is a straightforward transport-layer failure."
+    },
+    {
+      "name": "proxy-gateway-dns-enotfound",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Error: getaddrinfo ENOTFOUND p3.webshare.io",
+        "playwright_step": "browser.newContext: resolving proxy endpoint"
+      },
+      "expected_bucket": "proxy_ban_subnet",
+      "difficulty": "adversarial",
+      "human_rationale": "The DNS failure is on the proxy provider's own gateway hostname (suspended/rotated exit port), not the retailer's domain - despite the ENOTFOUND surface signature matching typical network_partition cases, this is really a proxy-layer failure; a naive rule keying off ENOTFOUND alone would mislabel it."
+    },
+    {
+      "name": "tls-handshake-reset-akamai-edge-with-velocity",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "write EPROTO 140736: SSL routines:ssl3_read_bytes:tlsv1 alert access denied",
+        "playwright_step": "browser.newContext: TLS handshake to www.target.com",
+        "profile_velocity_hit": true,
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["network_partition", "captcha_wall_akamai"],
+      "difficulty": "adversarial",
+      "human_rationale": "The typed profile_velocity_hit signal says the current attempt was rejected before leaving the worker. The TLS text is therefore stale or secondary evidence and remains an alternate diagnosis."
+    },
+    {
+      "name": "retailer-dns-enotfound-contrast",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Error: getaddrinfo ENOTFOUND www.target.com",
+        "playwright_step": "page.goto: https://www.target.com/"
+      },
+      "expected_bucket": "network_partition",
+      "difficulty": "medium",
+      "human_rationale": "DNS failure resolving the retailer's own domain (contrast with the proxy-gateway ENOTFOUND case) is a straightforward transport partition with no proxy-layer involvement."
+    },
+    {
+      "name": "novel-http3-quic-goaway",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "net::ERR_QUIC_PROTOCOL_ERROR (QUIC_GOAWAY_FRAME received, session migrated)",
+        "playwright_step": "page.goto: https://www.target.com/checkout"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "Novel HTTP/3-specific protocol-migration error never previously seen in fleet logs; not clearly a transport partition, proxy ban, or anti-bot signature, so a human would hold it for triage rather than force a bucket."
+    },
+    {
+      "name": "proxy-response-corruption-zlib",
+      "family": "network-proxy",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Error: incorrect header check (zlib decompression failed on proxied response body)",
+        "playwright_step": "page.goto: https://www.target.com/checkout"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "A garbled/corrupted response body through the proxy is a novel failure mode distinct from known timeouts, resets, or explicit ban messages - could be MITM tampering, a misbehaving exit node, or a client bug, not confidently mappable to any existing bucket."
+    },
+    {
+      "name": "stock-flip-easy-sold-out-banner",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Add to Cart failed: page displayed \"This item is currently sold out at your store and online.\" immediately after clicking Add to Cart",
+        "playwright_step": "add_to_cart_button.click",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "stock_flip_lost_race",
+      "difficulty": "easy",
+      "human_rationale": "Explicit sold-out copy rendered right after the add-to-cart attempt, with no bot-detection or parsing signals present."
+    },
+    {
+      "name": "stock-flip-checkout-review-qty-reaped",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Order review step rendered: \"The following item is no longer available in the quantity requested: TCIN 87234412 (requested 2, available 0)\"",
+        "playwright_step": "checkout_review.confirm_order",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "cart_item_87234412": "quantity exceeds available stock"
+        },
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "stock_flip_lost_race",
+      "difficulty": "easy",
+      "human_rationale": "Classic lost-inventory-race: item survived add-to-cart but was reaped by the inventory system before payment confirmation."
+    },
+    {
+      "name": "adversarial-html-for-json-is-actually-akamai",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "redsky client: unexpected content-type \"text/html; charset=utf-8\" for GET /redsky_aggregations/v1/web/pdp_client_v1_2024, expected application/json; response body began with \"<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY>You don't have permission to access...\""
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "acceptable_also": ["parser_regression"],
+      "difficulty": "adversarial",
+      "human_rationale": "Surface phrasing ('unexpected content-type', 'expected application/json') mimics our HTML-instead-of-JSON parser-regression heuristic, but the embedded body is Akamai's canonical Access Denied block page, not a real Redsky schema change."
+    },
+    {
+      "name": "parser-regression-missing-data-product-key",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "json: cannot unmarshal response: no \"data.product\" key present in body; top-level keys found were [data.item, data.price]"
+      },
+      "expected_bucket": "parser_regression",
+      "difficulty": "easy",
+      "human_rationale": "200 OK with well-formed JSON but a shifted top-level schema shape is a textbook Redsky contract change, with no stock or bot-detection indicators."
+    },
+    {
+      "name": "parser-regression-nil-fulfillment-slice",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "panic: runtime error: invalid memory address or nil pointer dereference [recovered] parsing redsky response: item.fulfillment.shipping_options is nil, expected non-nil slice (tcin=93847221)"
+      },
+      "expected_bucket": "parser_regression",
+      "difficulty": "medium",
+      "human_rationale": "A previously-guaranteed non-nil struct field coming back nil on a 200 response indicates an upstream schema change our unmarshal code hasn't caught up to, not a genuine stock event."
+    },
+    {
+      "name": "stock-flip-variant-disabled-swatch",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Selected variant unavailable: color swatch \"Storm Grey\" rendered in disabled state with tooltip \"Currently unavailable\" on PDP prior to add-to-cart",
+        "playwright_step": "variant_selector.select_option",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "stock_flip_lost_race",
+      "difficulty": "easy",
+      "human_rationale": "Standard variant-level stock depletion surfaced directly in the UI before any cart action was even attempted."
+    },
+    {
+      "name": "hard-null-product-delisted-or-schema",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "redsky_aggregations v1 pdp_client_v1 returned data.product=null for tcin=88213309; envelope otherwise well-formed valid JSON, HTTP 200"
+      },
+      "expected_bucket": "parser_regression",
+      "acceptable_also": ["stock_flip_lost_race"],
+      "difficulty": "medium",
+      "human_rationale": "A null product payload with no availability/OOS flag ever surfaced is ambiguous between item delisting (a stock lifecycle event) and a contract change for delisted TCINs; leaning parser_regression since no explicit stock-status field was returned to 'flip'."
+    },
+    {
+      "name": "stock-flip-410-sold-out-during-checkout",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 410,
+        "error_message": "POST /checkout/v2/place_order -> 410 Gone: {\"error\":\"SOLD_OUT_DURING_CHECKOUT\",\"tcin\":\"92004411\"}"
+      },
+      "expected_bucket": "stock_flip_lost_race",
+      "difficulty": "medium",
+      "human_rationale": "An explicit terminal 410 with a checkout-specific sold-out error code is an unambiguous lost-race signature at the final purchase step."
+    },
+    {
+      "name": "hard-perpetual-spinner-hydration-vs-stock",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: Timeout 30000ms exceeded waiting for element to be stable - button[data-test='addToCartButton'] still has aria-busy=\"true\" 30s after page load; price and availability fields never populated in DOM",
+        "playwright_step": "add_to_cart_button.click",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "dom_hydration_race",
+      "acceptable_also": ["stock_flip_lost_race"],
+      "difficulty": "hard",
+      "human_rationale": "No explicit OOS text or inventory API error ever appears; the button is stuck permanently loading, pointing to a client-side hydration stall rather than genuine stock depletion, even though 'availability fields never populated' reads stock-adjacent."
+    },
+    {
+      "name": "unclassified-novel-compliance-gate-field",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "redsky response includes new top-level field data.product.compliance_gate: {\"status\":\"PENDING_REVIEW\",\"reason_code\":\"REG_UNVERIFIED_SKU\"} - no prior occurrence in schema; item.price and item.fulfillment fields present and valid"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "hard",
+      "should_be_unclassified": true,
+      "human_rationale": "The JSON is valid and complete (not a parse failure) and this field/state has never been seen before and maps to no known stock-unavailability or bot signal, so it should be routed to a human rather than force-fit into an existing bucket."
+    },
+    {
+      "name": "unclassified-zero-dollar-total-unknown-promo",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Checkout summary rendered with order total $0.00 and line item note \"adjustmentReasonCode: UNKNOWN_PROMO_ERR\"; cart still shows 1 item in stock; payment step never reached",
+        "playwright_step": "checkout_summary.review_totals",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "A zero-dollar total tied to an unrecognized promo adjustment code is a genuinely novel failure mode that fits neither stock depletion, parsing failure, payment decline, nor any catalogued bucket."
+    },
+    {
+      "name": "adversarial-stale-proxy-cache-false-oos",
+      "family": "stock-parser",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "GET pdp via Webshare ISP proxy 192.0.2.14 returned \"Temporarily out of stock\" banner; direct control fetch (no proxy) 4s later shows item in-stock with Add to Cart enabled; response served with headers Age: 86400, X-Cache: HIT"
+      },
+      "expected_bucket": "unclassified",
+      "acceptable_also": ["stock_flip_lost_race", "proxy_ban_subnet"],
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "The OOS banner text looks like a textbook stock_flip_lost_race, but the Age/X-Cache headers and a disagreeing direct-fetch control prove it's a stale cached artifact served by the proxy edge rather than a real inventory event - none of our buckets cover 'proxy served day-old cached content'."
+    },
+    {
+      "name": "novel-vendor-kasada-kpsdk",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Response blocked: KPSDK validation failed (ct=ki, st=0, x-kpsdk-ct missing)",
+        "playwright_step": "page.goto",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "Kasada (KPSDK) is a bot-defense vendor never modeled in Spotter's taxonomy (only Akamai/Shape) - it reads like a bot block but forcing it into retailer_403 or a captcha bucket would hide that it's an entirely new anti-bot vendor signature."
+    },
+    {
+      "name": "novel-vendor-datadome-captcha",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request blocked. Ref: 0.a83f21c9.1751629201.4d2e9ab1; datadome-cid=deleted",
+        "playwright_step": "locator.waitFor",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "datadome"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "DataDome is a real captcha/bot-wall vendor outside the only two modeled captcha buckets (akamai, shape); mapping it to captcha_wall_shape by default would misattribute the anti-bot stack in play."
+    },
+    {
+      "name": "429-disguised-as-click-timeout",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 429,
+        "error_message": "locator.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator('[data-test=\"shippingOption-0\"]') to be visible\n  - navigated to \"https://www.target.com/co-checkout\"",
+        "playwright_step": "locator.click"
+      },
+      "expected_bucket": "retailer_429",
+      "difficulty": "adversarial",
+      "human_rationale": "the log text is dominated by generic Playwright timeout phrasing, but http_status=429 present in the same bundle shows the click never got a response because Target was already throttling the session - the timeout is a symptom of rate limiting, not a UI stall."
+    },
+    {
+      "name": "iframe-close-is-actually-shape-solve",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "frame.waitForSelector: Target closed for iframe#px-captcha-frame",
+        "playwright_step": "frame.waitForSelector",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape",
+      "acceptable_also": ["iframe_load_failed"],
+      "difficulty": "adversarial",
+      "human_rationale": "message text reads like a generic iframe_load_failed, but dom_snapshot_contains_captcha plus captcha_provider=shape confirm the 'closed' iframe was the Shape challenge frame tearing down after detection, not a broken page load."
+    },
+    {
+      "name": "fake-oos-masks-subnet-ban",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Add to cart failed: This item is no longer available for shipping to your address",
+        "playwright_step": "page.click",
+        "profile_velocity_hit": true,
+        "field_errors": {
+          "quantity": "unavailable for the selected fulfillment"
+        }
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["stock_flip_lost_race", "proxy_ban_subnet"],
+      "difficulty": "adversarial",
+      "human_rationale": "The typed velocity rejection is the only authoritative signal available in this Evidence bundle. Stock and subnet explanations depend on surface text or history that is not represented here."
+    },
+    {
+      "name": "novel-fraud-engine-rule-decline",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Payment authorization declined by risk engine: rule_set=RADAR_V3, outcome=block, risk_score=97",
+        "payment_decline_code": "risk_threshold_exceeded_v3",
+        "field_errors": {
+          "payment.risk": "blocked_by_fraud_rules"
+        }
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "this isn't a standard issuer decline (no card_declined/insufficient_funds code, no gift-card zero-balance) but a bespoke fraud-engine rule version never seen before - a human flags it for taxonomy review instead of force-fitting it into payment_declined."
+    },
+    {
+      "name": "hydration-error-is-akamai-sensor-swap",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Hydration failed because the initial UI does not match what was rendered on the server. The page has been reloaded automatically.",
+        "playwright_step": "page.waitForLoadState",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "acceptable_also": ["dom_hydration_race"],
+      "difficulty": "adversarial",
+      "human_rationale": "the literal console text is a React hydration-mismatch message, but it's the documented side effect of Akamai serving a sensor/challenge variant to a suspected-bot session; dom_snapshot_contains_captcha confirms the real cause is the Akamai wall, not a front-end regression."
+    },
+    {
+      "name": "internal-tracker-panic-not-a-checkout-failure",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x18 pc=0x104e2a1c0]\ngoroutine 42 [running]:\nspotter/internal/tracker.(*PriceWatcher).parseVariant(...)\n\t/app/internal/tracker/pricewatcher.go:118"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "this is an internal Go tracker crash, not a retailer, anti-bot, or checkout signal at all - none of the taxonomy buckets model our own process panics, so an honest classifier should abstain rather than guess parser_regression."
+    },
+    {
+      "name": "unexpected-locale-error-page",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "No se pudo completar su pedido en este momento. Código de referencia: ES-9911",
+        "playwright_step": "page.waitForNavigation"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "a Spanish-language error page on a Target-US-only flow is a signature never seen before (likely an unexpected geo exit-node or an unfamiliar Target locale variant) and doesn't cleanly match any existing bucket, including network_partition."
+    },
+    {
+      "name": "iframe-timeout-is-really-abandoned-3ds",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "iframe#stripe-3ds-challenge-frame did not resolve within 45000ms; challenge window closed without completion",
+        "playwright_step": "frame.waitForURL",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "three_ds_challenge",
+      "acceptable_also": ["iframe_load_failed"],
+      "difficulty": "hard",
+      "human_rationale": "mentions 'iframe' and 'did not resolve', reading like a generic iframe_load_failed, but the frame name and 45s window match an abandoned 3DS authentication challenge rather than a broken iframe load."
+    },
+    {
+      "name": "session-expired-copy-hides-account-flag",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 401,
+        "error_message": "Your session has expired. Please sign in again to continue checkout.",
+        "playwright_step": "page.click",
+        "profile_velocity_hit": true,
+        "field_errors": {
+          "account": "additional verification required"
+        }
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["session_expired", "account_flagged"],
+      "difficulty": "adversarial",
+      "human_rationale": "The typed velocity rejection is canonical because it happened before the attempt left the worker. Session and account messages may explain prior state but cannot override that signal."
+    },
+    {
+      "name": "novel-arkose-funcaptcha-solver-failure",
+      "family": "adversarial-novel",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "2Captcha task failed: ERROR_CAPTCHA_UNSOLVABLE for type FunCaptchaTaskProxyless",
+        "playwright_step": "page.waitForSelector",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "arkose_funcaptcha"
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "Arkose FunCaptcha appearing on Target checkout is a genuinely new captcha vendor the solver stack wasn't built for; since the taxonomy only models akamai/shape captcha walls, this should be flagged unclassified rather than shoehorned into captcha_wall_shape."
+    },
+    {
+      "name": "boundary-403-with-akamai-captcha-dom",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403: Access Denied",
+        "playwright_step": "page.goto: https://www.target.com/co-checkout",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai"
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "acceptable_also": ["retailer_403"],
+      "difficulty": "hard",
+      "human_rationale": "The 403 is just the transport symptom; the DOM captcha challenge is the actionable root cause a triager would fix first, so captcha wins over the generic status-code bucket."
+    },
+    {
+      "name": "boundary-timeout-on-payment-iframe-selector",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "frame.waitForSelector: Timeout 30000ms exceeded waiting for selector \"iframe[name='card-fields-iframe']\"",
+        "playwright_step": "frame.waitForSelector"
+      },
+      "expected_bucket": "iframe_load_failed",
+      "acceptable_also": ["playwright_timeout"],
+      "difficulty": "hard",
+      "human_rationale": "The timeout target is specifically a payment iframe that never rendered, so the more specific iframe_load_failed label beats the generic playwright_timeout catch-all."
+    },
+    {
+      "name": "boundary-decline-under-http-200",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "Checkout API returned 200 OK with body: {\"status\":\"declined\",\"decline_code\":\"insufficient_funds\"}",
+        "payment_decline_code": "insufficient_funds"
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "medium",
+      "human_rationale": "A 200 status masks a business-logic decline in the response body; a naive classifier keyed only on http_status would miss this, but the decline_code makes it unambiguous."
+    },
+    {
+      "name": "boundary-decline-as-http-402",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Payment Required: card_declined",
+        "payment_decline_code": "card_declined"
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "medium",
+      "human_rationale": "402 isn't one of the retailer_4xx buckets by design; the decline_code confirms this is a payment failure, not a bot-detection status code, so it must not fall to unclassified."
+    },
+    {
+      "name": "boundary-proxy-worded-address-error",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "ShippingAddressValidationError: address verification proxy service unavailable, address line 2 rejected as PO Box not allowed",
+        "field_errors": {
+          "address2": "PO Box addresses are not eligible for this shipping method"
+        }
+      },
+      "expected_bucket": "shipping_address_rejected",
+      "difficulty": "adversarial",
+      "human_rationale": "The word 'proxy' here refers to a third-party USPS address-verification proxy service, not our network proxy pool; the field_errors payload makes the true cause an address rejection."
+    },
+    {
+      "name": "boundary-account-flag-mentions-session",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Your account session has been flagged for review due to unusual checkout patterns; please verify your identity to continue"
+      },
+      "expected_bucket": "account_flagged",
+      "acceptable_also": ["session_expired"],
+      "difficulty": "hard",
+      "human_rationale": "The message contains 'session' but the substance is a fraud/risk flag on the account, not an expired auth token, so account_flagged is correct over session_expired."
+    },
+    {
+      "name": "boundary-429-with-velocity-flag",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 429,
+        "error_message": "Too Many Requests",
+        "profile_velocity_hit": true
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["retailer_429"],
+      "difficulty": "hard",
+      "human_rationale": "The 429 is the surface HTTP response but the profile_velocity_hit signal identifies the actual root cause (per-profile rate limiting), which should take precedence over the generic status bucket."
+    },
+    {
+      "name": "boundary-shape-press-and-hold",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "PerimeterX/Shape challenge detected: 'Press and Hold' interstitial rendered in place of checkout form",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape",
+      "difficulty": "medium",
+      "human_rationale": "Explicit captcha_provider=shape and Shape-specific interstitial text cleanly disambiguate this from the Akamai captcha case despite the shared 403 status."
+    },
+    {
+      "name": "boundary-sms-code-vs-3ds-iframe",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Additional verification required: enter the 6-digit code sent to your phone to complete this purchase",
+        "playwright_step": "locator.waitFor: div#3ds-iframe-container"
+      },
+      "expected_bucket": "three_ds_challenge",
+      "acceptable_also": ["otp_gate"],
+      "difficulty": "adversarial",
+      "human_rationale": "The phone-code language sounds like a site OTP gate, but the div#3ds-iframe-container step shows this is the issuing bank's 3DS SMS step inside the card network's own challenge frame."
+    },
+    {
+      "name": "boundary-webshare-pool-refused",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "connect ECONNREFUSED 198.51.100.24:8080 (webshare-isp-pool-07)"
+      },
+      "expected_bucket": "proxy_ban_subnet",
+      "acceptable_also": ["network_partition"],
+      "difficulty": "hard",
+      "human_rationale": "The refused connection is scoped to a named Webshare ISP pool endpoint, a specific signature of that subnet being banned, rather than a generic network outage."
+    },
+    {
+      "name": "boundary-per-customer-purchase-limit",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "Add to cart failed: You have exceeded the purchase limit for this item (max 4 per customer)",
+        "field_errors": {
+          "quantity": "Limit exceeded: max qty 4 per order"
+        },
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "A naive rule might grab 'exceeded'/'limit' into profile_velocity_hit or treat it as a stock race, but this is a static per-SKU purchase cap unrelated to either signature and profile_velocity_hit is explicitly false; no listed bucket fits, so a human leaves it unclassified."
+    },
+    {
+      "name": "boundary-duplicate-place-order-button",
+      "family": "boundary-collision",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "locator.click: Error: strict mode violation: locator('button:has-text(\"Place your order\")') resolved to 2 elements",
+        "playwright_step": "locator.click"
+      },
+      "expected_bucket": "dom_hydration_race",
+      "acceptable_also": ["parser_regression"],
+      "difficulty": "hard",
+      "human_rationale": "Two elements matching the same button text is the classic signature of a React double-render/hydration race, not a persistent selector break from a site redesign, so dom_hydration_race beats parser_regression."
+    },
+    {
+      "name": "akamai-sensor-challenge-on-add-to-cart",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "page.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator('[data-test=\"addToCartButton\"]') to be visible\n============================================================\nNavigated to https://www.target.com/_sec/cp_challenge\nConsole: [akamai-bmp] sensor_data collected, awaiting ak_bmsc validation",
+        "playwright_step": "click [data-test=\"addToCartButton\"]",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "akamai",
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "captcha_wall_akamai",
+      "difficulty": "easy",
+      "human_rationale": "Rendered Akamai cp_challenge interstitial with sensor JS console signature and dom captcha markers mid add-to-cart - textbook Akamai step-up wall."
+    },
+    {
+      "name": "checkout-429-retry-after",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 429,
+        "error_message": "Request failed with status code 429: {\"error\":\"rate_limited\",\"message\":\"Too many requests, please slow down.\"} (response header retry-after: 30)",
+        "playwright_step": "page.goto https://www.target.com/co-checkout/checkout-view",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_429",
+      "difficulty": "easy",
+      "human_rationale": "Plain 429 with Retry-After header and JSON rate_limited body, no captcha content anywhere - vanilla throttling, not a bot wall."
+    },
+    {
+      "name": "quantity-unavailable-at-place-order",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: element not found for [data-test=\"orderSummaryPlaceOrderBtn\"] after re-render; page banner: \"This item is no longer available in the quantity you selected.\"",
+        "playwright_step": "click [data-test=\"orderSummaryPlaceOrderBtn\"]",
+        "dom_snapshot_contains_captcha": false,
+        "field_errors": {
+          "quantity": "Requested quantity is no longer available"
+        }
+      },
+      "expected_bucket": "stock_flip_lost_race",
+      "difficulty": "easy",
+      "human_rationale": "Explicit inventory-unavailable banner at final order placement after a successful add-to-cart - the item sold out from under us, a stock race loss, not a bot block."
+    },
+    {
+      "name": "shipping-radio-detach-reattach",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: Element is not attached to the DOM\n=========================== logs ===========================\nwaiting for element to be stable\nelement was detached from the DOM, retrying\nelement was detached from the DOM, retrying\n============================================================",
+        "playwright_step": "click [data-test=\"shippingOptionRadio-standard\"]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "dom_hydration_race",
+      "difficulty": "medium",
+      "human_rationale": "Element repeatedly detaches/reattaches under the same selector, consistent with a client-side re-render swapping the node during hydration rather than a real timeout budget or block."
+    },
+    {
+      "name": "place-order-button-stuck-disabled",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "locator.click: Timeout 30000ms exceeded.\n=========================== logs ===========================\nwaiting for locator('button:has-text(\"Place your order\")') to be visible, enabled and stable\n  - locator resolved to hidden <button disabled data-test=\"placeOrderBtn\">…</button>\n============================================================",
+        "playwright_step": "click button:has-text(\"Place your order\")",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "playwright_timeout",
+      "difficulty": "easy",
+      "human_rationale": "Button stayed hidden/disabled for the full 30s wait with no error banner, captcha markers, or network failure - a plain automation timing timeout."
+    },
+    {
+      "name": "shape-sensor-iframe-login",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "frame.waitForSelector: Target closed\n=========================== logs ===========================\nwaiting for selector \"iframe[src*='/ct.gif']\" to be visible\n============================================================\nConsole: [Shape] SDK loaded - sensor_data posted, awaiting validation token",
+        "playwright_step": "waitForSelector iframe[src*='/ct.gif']",
+        "dom_snapshot_contains_captcha": true,
+        "captcha_provider": "shape"
+      },
+      "expected_bucket": "captcha_wall_shape",
+      "difficulty": "medium",
+      "human_rationale": "Shape/F5 sensor iframe with explicit SDK console signature paired with a 403 - clean Shape wall, distinguishable from Akamai's cp_challenge path by the vendor string."
+    },
+    {
+      "name": "bare-403-akamai-reference-no-challenge-html",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Request failed with status code 403: Access Denied\nYou don't have permission to access \"http://www.target.com/co-checkout/cart\" on this server.\nReference #18.7f6c1d17.1751654321.a3f9c2e",
+        "playwright_step": "page.goto https://www.target.com/co-checkout/cart",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "retailer_403",
+      "acceptable_also": ["captcha_wall_akamai"],
+      "difficulty": "hard",
+      "human_rationale": "Body is a static Akamai 'Access Denied' reference-number page, not a rendered sensor/interstitial challenge - no captcha DOM markers ever fired, so this is a hard perimeter block rather than a solvable captcha wall; a naive rule keying off the word 'Akamai' or the reference# format could easily mislabel this as captcha_wall_akamai."
+    },
+    {
+      "name": "econnreset-webshare-subnet-repeat",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "connect ECONNRESET 198.98.51.114:443\n    at TCP.onStreamRead (node:internal/stream_base_commons:217:20)\n  errno: -54, code: 'ECONNRESET', syscall: 'read'",
+        "playwright_step": "page.goto https://www.target.com/",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": false
+      },
+      "expected_bucket": "network_partition",
+      "acceptable_also": ["proxy_ban_subnet"],
+      "difficulty": "hard",
+      "human_rationale": "This bundle contains only a connection reset, so network_partition is the observable cause. A proxy-subnet diagnosis would require cross-session proxy identity and history that Evidence does not contain."
+    },
+    {
+      "name": "stripe-generic-decline",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 402,
+        "error_message": "Stripe error: card_declined (decline_code: generic_decline) - \"Your card was declined.\"",
+        "payment_decline_code": "generic_decline",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "payment_declined",
+      "difficulty": "easy",
+      "human_rationale": "Standard Stripe-style card_declined/generic_decline surfaced right after payment submission - unambiguous payment decline."
+    },
+    {
+      "name": "account-restricted-guest-services-with-velocity-flag",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 403,
+        "error_message": "Checkout blocked: \"We were unable to verify your account. For your security, we've temporarily restricted checkout on this account. Please contact Guest Services.\" (order-svc-451)",
+        "dom_snapshot_contains_captcha": false,
+        "profile_velocity_hit": true
+      },
+      "expected_bucket": "profile_velocity_hit",
+      "acceptable_also": ["account_flagged"],
+      "difficulty": "adversarial",
+      "human_rationale": "The typed velocity rejection is canonical because the worker stopped the current attempt. The account restriction copy remains a defensible description of the surrounding account state."
+    },
+    {
+      "name": "sms-otp-prompt-checkout-auth",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "frame.waitForSelector: Timeout 15000ms exceeded.\n=========================== logs ===========================\nwaiting for locator('[data-test=\"otpCodeInput\"]') to be visible\n============================================================\nPage text: \"Enter the 6-digit code we texted to (•••) •••-••89\"",
+        "playwright_step": "waitForSelector [data-test=\"otpCodeInput\"]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "otp_gate",
+      "difficulty": "easy",
+      "human_rationale": "Page explicitly renders an SMS one-time-code input tied to a masked phone number - a 2FA/OTP step-up prompt, not a bot captcha or generic timeout."
+    },
+    {
+      "name": "pdp-bundle-hook-order-hydration-crash",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "http_status": 200,
+        "error_message": "TypeError: Cannot read properties of undefined (reading 'variantId') at bundle.a8f3c92.js:1:48213\n  at HTMLDivElement.<anonymous> (bundle.a8f3c92.js:1:48200)\nConsole: [target-web] chunk 'pdp-experience-v2' failed to hydrate: hook order mismatch",
+        "playwright_step": "waitForSelector [data-test=\"product-price\"]",
+        "dom_snapshot_contains_captcha": false
+      },
+      "expected_bucket": "unclassified",
+      "difficulty": "medium",
+      "should_be_unclassified": true,
+      "human_rationale": "A brand-new bundle hash paired with a React 'hook order mismatch' hydration crash we have never logged before - plausibly a new parser_regression or a new flavor of dom_hydration_race, but forcing it into either existing bucket right now would be a guess rather than a verified match; warrants unclassified pending investigation."
+    },
+    {
+      "name": "unknown-vendor-captcha-container-plus-http2-error",
+      "family": "realistic-mix",
+      "evidence": {
+        "retailer": "target",
+        "error_message": "page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://www.target.com/co-checkout/checkout-view\nConsole: [perimeterx] px-captcha container mounted but never rendered; window.px undefined after 12000ms",
+        "playwright_step": "page.goto https://www.target.com/co-checkout/checkout-view",
+        "dom_snapshot_contains_captcha": true
+      },
+      "expected_bucket": "unclassified",
+      "acceptable_also": ["captcha_wall_shape", "network_partition"],
+      "difficulty": "adversarial",
+      "should_be_unclassified": true,
+      "human_rationale": "DOM shows a captcha-shaped container mounted per console logs, but from a vendor string outside our known Akamai/Shape fingerprints, layered on top of an HTTP2 protocol error that alone could just be plain network flakiness - a genuinely novel, un-fingerprinted combination a human would kick back as unclassified rather than force into captcha_wall_akamai, captcha_wall_shape, or network_partition."
+    }
+  ]
+}

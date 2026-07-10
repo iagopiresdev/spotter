@@ -6,9 +6,6 @@ build/
 bin/
 tmp/
 
-# Generated event structs (regenerable from ts/events/schema.ts)
-pkg/events/generated.go
-
 # sqlc generated code
 internal/store/gen/
 
@@ -43,6 +40,11 @@ yarn-debug.log*
 .env
 .env.*
 !.env.example
+.envrc
+.direnv/
+.pgpass
+.netrc
+.npmrc
 secrets/
 *.key
 *.pem
@@ -54,6 +56,18 @@ state/
 profiles.db
 *.sqlite
 *.sqlite3
+*.dump
+*.sql.gz
+
+# Browser evidence and profiling output
+artifacts/
+playwright-report/
+test-results/
+playwright/.auth/
+*.har
+*.jsonl
+*.trace
+*.prof
 
 # Editor
 .vscode/

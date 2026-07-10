@@ -11,7 +11,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Unit tests — each rule matches its intended signature.
+// Unit tests: each rule matches its intended signature.
 // ---------------------------------------------------------------------------
 
 func TestClassifyMatchesEachRuleAtLeastOnce(t *testing.T) {
@@ -28,19 +28,25 @@ func TestClassifyMatchesEachRuleAtLeastOnce(t *testing.T) {
 		{DOMSnapshotContainsCaptcha: true, CaptchaProvider: "akamai"},
 		{DOMSnapshotContainsCaptcha: true, CaptchaProvider: "shape"},
 		{DOMSnapshotContainsCaptcha: true, ErrorMessage: "challenge iframe"},
+		{DOMSnapshotContainsCaptcha: true, CaptchaProvider: "datadome"},
 		{ProfileVelocityHit: true},
 		{ErrorMessage: "account flagged for review"},
 		{PaymentDeclineCode: "gift_card_zero"},
+		{PaymentDeclineCode: "authentication_required"},
 		{PaymentDeclineCode: "insufficient_funds"},
+		{PaymentDeclineCode: "processing_error"},
+		{PaymentDeclineCode: "risk_score_exceeded"},
 		{FieldErrors: map[string]string{"zip_code": "bad"}},
+		{ErrorMessage: "shipping address restricted"},
 		{ErrorMessage: "iframe failed to load"},
 		{ErrorMessage: "Node is detached from document", PlaywrightStep: "step"},
 		{ErrorMessage: "please sign in again"},
 		{ErrorMessage: "verification code"},
 		{ErrorMessage: "3DS challenge"},
-		{ErrorMessage: "proxy asn banned"},
+		{ErrorMessage: "proxy: ASN flagged and banned"},
 		{ErrorMessage: "connection reset by peer"},
 		{ErrorMessage: "Item is no longer available"},
+		{ErrorMessage: "Webshare control fetch conflicts with out of stock; X-Cache: HIT"},
 		{ErrorMessage: "Timeout 30000ms", PlaywrightStep: "step"},
 		{ErrorMessage: "parse envelope: unmarshal"},
 	}
@@ -54,6 +60,96 @@ func TestClassifyMatchesEachRuleAtLeastOnce(t *testing.T) {
 		if !fired[r.Name] {
 			t.Errorf("rule %q never fired on any unit fixture", r.Name)
 		}
+	}
+}
+
+func TestClassifyEvidencePrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		evidence Evidence
+		want     string
+	}{
+		{
+			name: "unknown payment code beats generic 5xx",
+			evidence: Evidence{
+				HTTPStatus:         502,
+				PaymentDeclineCode: "issuer_unavailable",
+			},
+			want: "unclassified",
+		},
+		{
+			name: "typed velocity flag beats proxy text",
+			evidence: Evidence{
+				ErrorMessage:       "ProxyError: Webshare exit node blacklisted",
+				ProfileVelocityHit: true,
+			},
+			want: "profile_velocity_hit",
+		},
+		{
+			name: "typed velocity flag beats account text",
+			evidence: Evidence{
+				ErrorMessage:       "temporarily restricted checkout on this account",
+				ProfileVelocityHit: true,
+			},
+			want: "profile_velocity_hit",
+		},
+		{
+			name: "unsupported captcha vendor beats generic 403",
+			evidence: Evidence{
+				HTTPStatus:                 403,
+				DOMSnapshotContainsCaptcha: true,
+				CaptchaProvider:            "datadome",
+			},
+			want: "unclassified",
+		},
+		{
+			name: "legal unavailability is not a stock flip",
+			evidence: Evidence{
+				HTTPStatus:   451,
+				ErrorMessage: "Unavailable For Legal Reasons",
+			},
+			want: "unclassified",
+		},
+		{
+			name: "conflicting cache observation stays unknown",
+			evidence: Evidence{
+				ErrorMessage: "proxy fetch says out of stock; control fetch is in stock; X-Cache: HIT",
+			},
+			want: "unclassified",
+		},
+		{
+			name: "page selector timeout is not an iframe failure",
+			evidence: Evidence{
+				ErrorMessage:   "Timeout 30000ms exceeded waiting for button.add-to-cart",
+				PlaywrightStep: "page.waitForSelector",
+			},
+			want: "playwright_timeout",
+		},
+		{
+			name: "ordinary proxy prose does not contain an ASN signal",
+			evidence: Evidence{
+				ErrorMessage: "proxy wasn't selected because the pool is empty",
+			},
+			want: "unclassified",
+		},
+		{
+			name: "origin reverse proxy block stays a retailer 403",
+			evidence: Evidence{
+				HTTPStatus:   403,
+				ErrorMessage: "nginx reverse proxy blocked the request with 403 Forbidden",
+			},
+			want: "retailer_403",
+		},
+	}
+
+	rules := DefaultRules()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Classify(tt.evidence, rules)
+			if got.BucketSlug != tt.want {
+				t.Fatalf("expected %s, got %s (rule=%s)", tt.want, got.BucketSlug, got.MatchedRule)
+			}
+		})
 	}
 }
 
@@ -85,9 +181,40 @@ func TestClassifyPaymentBeforeGenericStatus(t *testing.T) {
 	}
 }
 
+func TestClassifyKnownTerminalPaymentDeclines(t *testing.T) {
+	tests := []string{
+		"expired_card",
+		"fraudulent",
+		"incorrect_number",
+		"invalid_account",
+		"lost_card",
+		"pickup_card",
+		"restricted_card",
+		"stolen_card",
+		"transaction_not_allowed",
+	}
+
+	rules := DefaultRules()
+	for _, code := range tests {
+		t.Run(code, func(t *testing.T) {
+			got := Classify(Evidence{PaymentDeclineCode: code}, rules)
+			if got.BucketSlug != "payment_declined" {
+				t.Fatalf("expected payment_declined, got %s (rule=%s)", got.BucketSlug, got.MatchedRule)
+			}
+		})
+	}
+}
+
+func TestClassifyRetryablePaymentProcessorErrorStaysUnclassified(t *testing.T) {
+	got := Classify(Evidence{PaymentDeclineCode: "processing_error"}, DefaultRules())
+	if got.BucketSlug != "unclassified" {
+		t.Fatalf("expected unclassified, got %s (rule=%s)", got.BucketSlug, got.MatchedRule)
+	}
+}
+
 func TestClassifyRedactionSafe(t *testing.T) {
 	// Rationales are intended to be safe for logs and audit. Verify the
-	// classifier never echoes the raw error message back — that message
+	// classifier never echoes the raw error message back. That message
 	// might contain PII the caller forgot to redact.
 	rules := DefaultRules()
 	ev := Evidence{
@@ -103,7 +230,7 @@ func TestClassifyRedactionSafe(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Eval harness — precision + recall against tests/fixtures/triage/eval.json.
+// Eval harness for precision and recall against tests/fixtures/triage/eval.json.
 // ---------------------------------------------------------------------------
 
 type evalCase struct {
@@ -145,8 +272,19 @@ func (r rawEv) toEvidence() Evidence {
 
 type evalFile struct {
 	Version     string     `json:"version"`
+	Role        string     `json:"role"`
 	Description string     `json:"description"`
 	Cases       []evalCase `json:"cases"`
+}
+
+func requireEvalMetadata(t *testing.T, ef evalFile, wantRole string) {
+	t.Helper()
+	if ef.Version != ClassifierVersion {
+		t.Fatalf("eval version %q does not match classifier version %q", ef.Version, ClassifierVersion)
+	}
+	if ef.Role != wantRole {
+		t.Fatalf("eval role %q does not match expected role %q", ef.Role, wantRole)
+	}
 }
 
 func loadEval(t *testing.T) evalFile {
@@ -170,6 +308,7 @@ func loadEval(t *testing.T) evalFile {
 
 func TestClassifierEval(t *testing.T) {
 	ef := loadEval(t)
+	requireEvalMetadata(t, ef, "spec")
 	rules := DefaultRules()
 
 	// Per-bucket precision + recall.

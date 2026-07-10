@@ -4,8 +4,9 @@
 // Prints one line per SKU with status + price + latency and exits.
 //
 // Usage:
-//   TARGET_REDSKY_KEY=... go run ./scripts/canaries/tracker-target
-//   TARGET_REDSKY_KEY=... TARGET_STORE_ID=2069 go run ./scripts/canaries/tracker-target
+//
+//	TARGET_REDSKY_KEY=... go run ./scripts/canaries/tracker-target
+//	TARGET_REDSKY_KEY=... TARGET_STORE_ID=2069 go run ./scripts/canaries/tracker-target
 package main
 
 import (
@@ -16,8 +17,8 @@ import (
 	"os"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/iagopiresdev/spotter/pkg/target"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 const defaultTCIN = "95120834" // Booster Bundle, from earlier config
@@ -25,8 +26,8 @@ const defaultTCIN = "95120834" // Booster Bundle, from earlier config
 func main() {
 	apiKey := os.Getenv("TARGET_REDSKY_KEY")
 	if apiKey == "" {
-		fmt.Fprintln(os.Stderr, "canary/tracker-target: TARGET_REDSKY_KEY not set; using demo key (may fail).")
-		apiKey = "***REMOVED***"
+		fmt.Fprintln(os.Stderr, "canary/tracker-target: TARGET_REDSKY_KEY is required")
+		os.Exit(2)
 	}
 	storeID := envOr("TARGET_STORE_ID", "2069")
 	userAgent := envOr("TARGET_USER_AGENT", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -95,6 +96,7 @@ func loadAllowlist() []string {
 		SELECT external_sku FROM sku_allowlist s
 		  JOIN retailers r ON r.id = s.retailer_id
 		 WHERE r.slug = 'target'
+		   AND s.enabled
 		 ORDER BY s.id
 	`)
 	if err != nil {

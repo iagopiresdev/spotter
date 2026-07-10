@@ -3,9 +3,11 @@ SHELL := /bin/sh
 DEFAULT_DATABASE_URL := postgres:///spotter_dev?host=/tmp
 TRACKER_CMD ?= ./cmd/tracker
 EVENTBUS_RELAY_CMD ?= ./cmd/eventbus-relay
+GO_BIN := $(shell go env GOPATH)/bin
+GOOSE ?= $(shell command -v goose 2>/dev/null || printf '%s/goose' "$(GO_BIN)")
 LOAD_ENV = if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
-.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev verify clean
+.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev verify verify-live clean
 
 setup:
 	@if [ -f package.json ]; then npm install; else echo "no package.json; skipping npm install"; fi
@@ -16,7 +18,7 @@ setup:
 	fi
 	@go mod tidy
 	@if ! command -v sqlc >/dev/null 2>&1; then go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest; fi
-	@if ! command -v goose >/dev/null 2>&1; then go install github.com/pressly/goose/v3/cmd/goose@latest; fi
+	@if [ ! -x "$(GOOSE)" ]; then go install github.com/pressly/goose/v3/cmd/goose@v3.27.2; fi
 	@$(MAKE) sync-rules
 
 sync-rules:
@@ -31,46 +33,43 @@ sync-rules:
 
 migrate:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
-	goose -dir migrations postgres "$$DATABASE_URL" up
+	GOOSE_DRIVER=postgres GOOSE_DBSTRING="$$DATABASE_URL" "$(GOOSE)" -dir migrations up
 
 migrate-down:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
-	goose -dir migrations postgres "$$DATABASE_URL" down
+	GOOSE_DRIVER=postgres GOOSE_DBSTRING="$$DATABASE_URL" "$(GOOSE)" -dir migrations down
 
 migrate-status:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
-	goose -dir migrations postgres "$$DATABASE_URL" status
+	GOOSE_DRIVER=postgres GOOSE_DBSTRING="$$DATABASE_URL" "$(GOOSE)" -dir migrations status
 
 sqlc:
 	@sqlc generate
 
 codegen-events:
 	@if [ -f scripts/codegen-events.ts ]; then \
-		node --loader tsx scripts/codegen-events.ts; \
+		npm run codegen-events; \
 	else \
 		echo "not yet implemented"; \
 	fi
 
 dev:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
-	go run $(TRACKER_CMD) & \
-	tracker_pid=$$!; \
-	go run $(EVENTBUS_RELAY_CMD) & \
-	relay_pid=$$!; \
-	trap 'kill $$tracker_pid $$relay_pid 2>/dev/null; wait $$tracker_pid $$relay_pid 2>/dev/null' INT TERM EXIT; \
-	wait $$tracker_pid $$relay_pid
+	SPOTTER_TRACKER_CMD="$(TRACKER_CMD)" \
+	SPOTTER_EVENTBUS_RELAY_CMD="$(EVENTBUS_RELAY_CMD)" \
+	exec bash scripts/dev.sh
 
 verify:
-	@go_packages=$$(go list ./... 2>/dev/null); \
-	if [ -n "$$go_packages" ]; then \
-		go vet ./...; \
-		go test ./...; \
-	else \
-		echo "no go packages yet"; \
-	fi
+	@go list ./... >/dev/null
+	@go vet ./...
 	@if [ -f package.json ]; then npm run verify; else echo "no ts yet"; fi
 	@if [ -d py ] && find py -type f -name '*.py' 2>/dev/null | grep -q .; then pytest; else echo "no py yet"; fi
-	@goose -dir migrations validate
+	@test -x "$(GOOSE)" || { echo "goose not found; run make setup" >&2; exit 1; }
+	@"$(GOOSE)" -dir migrations validate
+	@$(MAKE) verify-live
+
+verify-live:
+	@GOOSE_BIN="$(GOOSE)" bash scripts/verify-live.sh
 
 clean:
 	@rm -rf tmp/ bin/ coverage.out

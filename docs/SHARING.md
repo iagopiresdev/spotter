@@ -71,10 +71,10 @@ Zero findings.
 
 ### 6. History audit for accidental fixture data
 
-Any HTML/JSON fixtures we captured from Target, Playwright traces, HAR files,
+Any HTML/JSON fixtures captured from a retailer, Playwright traces, HAR files,
 DOM snapshots, or screenshots stored in the repo need a manual pass. These
 often carry:
-- Target's server-side session cookies in headers
+- retailer session cookies in headers
 - our profile's shipping address in HTML
 - our email in the account nav bar
 - payment last-4 in the review-order step

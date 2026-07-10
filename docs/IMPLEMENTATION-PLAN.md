@@ -4,7 +4,7 @@
 
 **v1 → v2 changes** (in response to a Codex architectural review):
 
-- **Scope cut to one retailer: Target US.** Seven checkout workers signals breadth over judgment. One deep worker on the hardest US anti-bot stack (Akamai + Shape) signals depth.
+- **Historical v2 scope cut to one retailer: Target US.** This was superseded by the 2026-07-10 monitoring update below; checkout remains unimplemented.
 - **Legal/ToS posture added** as a first-class doc (`docs/legal-posture.md`) and referenced from every relevant AGENTS.md invariant.
 - **Discord self-bot dropped.** Bot-account or public JSON only.
 - **Failure taxonomy gets an evidence model** — every attempt captures Playwright trace URI, HAR URI, DOM snapshot URI, proxy history, classifier version, classifier confidence, remediation outcome. Not just a bucket enum.
@@ -20,6 +20,8 @@
 **Baseline we pull from.** `~/projects/hoard` — Bun/TS + Playwright, 223/223 tests green. We port the mature Target Redsky parser, event schemas, encrypted profile-store crypto, and Twitter syndication poller. We replace SQLite → Postgres, Bun → Node, and Bun's per-monitor loop → a Go goroutine mesh.
 
 **Timeline.** Milestone-driven, not day-driven. Each milestone has an explicit ship-criterion; the plan moves forward only when the criterion is met.
+
+**2026-07-10 scope update.** Pokemon Center US is now the primary monitoring target and Target US is secondary. Checkout remains unimplemented. The monitor uses Pokemon Center's public catalog session, fails closed on storefront challenges, and does not implement queue or challenge bypasses.
 
 ---
 
@@ -44,22 +46,22 @@
 
 ---
 
-## Milestone 1 — Go tracker mesh (Target-first, retailer-agnostic core)
+## Milestone 1 — Go tracker mesh (Pokemon Center-first, retailer-agnostic core)
 
 **Goal.** Replace Hoard's per-monitor Bun poller with a single Go tracker that runs *N* goroutines across `SKU × endpoint × proxy` and writes observations + transitions to Postgres.
 
-- [ ] Port `parseTargetRedsky` + tests from Hoard. Preserve the fixture wall.
+- [ ] Maintain strict Pokemon Center public-catalog and Target Redsky parsers with offline fixtures.
 - [ ] `internal/tracker/scheduler.go` — priority-aware ticker per SKU with jitter, per-retailer rate ceilings from `retailers.rate_limit_hint`.
 - [ ] `internal/proxy/pool.go` — Webshare ISP driver (funded) + Bright Data driver (trial). Per-retailer sticky-session TTL, health scoring, automatic rotation on 403/418/429, ban-rate telemetry to Postgres.
 - [ ] `internal/store/observations.go` — every poll writes an `observations` row; state transitions emit an `event_log` row plus a `NOTIFY`.
-- [ ] TLS-fingerprint rotation via `github.com/refraction-networking/utls`. HTTP/2 SETTINGS + pseudo-header order matching Chrome M-current.
+- [ ] Standard HTTP transports with cookie isolation, response caps, challenge detection, and fail-closed parsing.
 - [ ] Structured, redacted, correlated logs (`slog` with `trace_id` propagation).
 - [ ] Prometheus endpoint (`:9090`): per-retailer success rate, proxy pool health, poll latency histogram, ban rate per proxy zone.
-- [ ] Canaries: `go run ./scripts/canaries/tracker-target` (read-only Redsky probe).
+- [ ] Canaries: `POKEMONCENTER_US_SKU=<sku> go run ./scripts/canaries/tracker-pokemoncenter-us` and `go run ./scripts/canaries/tracker-target`.
 
-**Green-flag hit.** Go for high-throughput tracking. utls TLS fingerprinting + HTTP/2 fingerprint parity (sneaker-bot lineage). Provider-agnostic proxy pool with Bright Data adapter present.
+**Green-flag hit.** Go for concurrent, bounded tracking. Retailer adapters share a durable observation and event pipeline while preserving separate sessions and pacing.
 
-**Ship-criterion.** Tracker sustains 1 retailer × 50 SKUs × 20 proxies at 2 Hz (≈2000 QPS peak) on the operator's dev host without breaching Target's rate hint, with p95 poll-to-Postgres latency < 250 ms and ban-rate telemetry showing < 2% 403/418 over a 24h window on real Webshare ISP IPs. Synthetic `OOS→IN_STOCK` transition arrives at the Node subscriber in < 500 ms.
+**Ship-criterion.** Both adapters pass strict offline fixtures, synthetic stock transitions arrive at the diagnostic consumer, and live canaries either return a valid observation or a typed challenge failure without recording false stock. Per-SKU pacing comes from the retailer rate hint and backs off to 15 minutes after repeated failures.
 
 ---
 
@@ -170,7 +172,7 @@
 | Table | Purpose | Key columns |
 |---|---|---|
 | `retailers` | Static retailer metadata | `id`, `slug`, `rate_limit_hint`, `region`, `posture_ref` (points at `docs/retailers/<slug>.md` snapshot hash) |
-| `sku_allowlist` | Which SKUs are trackable/checkoutable | `id`, `retailer_id`, `external_sku`, `label`, `auto_checkout`, `max_qty_per_drop`, `price_ceiling_usd`, `regions[]` |
+| `sku_allowlist` | Which SKUs are trackable/checkoutable | `id`, `retailer_id`, `external_sku`, `label`, `enabled`, `auto_checkout`, `max_qty_per_drop`, `price_ceiling_usd`, `regions[]` |
 | `observations` | Every poll result (append-only) | `id`, `sku_id`, `proxy_id`, `status`, `price_usd`, `raw_hash`, `ts` |
 | `event_log` | Durable event stream (outbox pattern) | `id`, `type`, `payload_json`, `idempotency_key`, `trace_id`, `created_at`, `processed_by[]` |
 | `consumer_offsets` | Per-consumer resume point | `consumer_name`, `last_event_id`, `updated_at` |
@@ -214,9 +216,9 @@
 
 - Not building a UI. All operator surfaces are CLI + Telegram.
 - Not building reseller listing automation.
-- Not building checkout workers for retailers beyond Target in v2. Best Buy / Rakuten / Walmart / Pokémon Center exist in `retailers` only as monitors, and only after their `docs/retailers/<slug>.md` posture doc is written.
+- Checkout remains unimplemented. Selecting and approving a first checkout retailer is a separate milestone from monitoring.
 - Not building our own captcha model — commercial solvers + narrow vision-model fallback only.
-- Not chasing Pokémon Center US auto-checkout ever (cancellation rate makes it valueless).
+- Not bypassing Pokemon Center's virtual queue or storefront challenges.
 - Not writing any code path that relies on Discord self-bot behaviour.
 
 ## Costs

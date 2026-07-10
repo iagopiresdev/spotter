@@ -1,26 +1,27 @@
 # Legal & Responsible-Use Posture
 
-This document is required reading before contributing. It exists because "adversarial web navigation" without a stated posture reads as recklessness, and because the operator does not want to build a project that cannot be discussed openly in an interview.
+This document is required reading before contributing. It records the operator's boundaries for automation that retailers may detect, block, or reject.
 
 ## What Spotter is and is not
 
-Spotter is a **buy-side purchase assistant** operated by, and used only by, the project owner against consumer accounts owned by the project owner. It automates a workflow the operator would otherwise perform manually: watching a small set of retailer product pages, opening the site the moment a product returns to stock, and filling in a saved shipping + payment profile before completing checkout.
+Spotter is a **single-operator retail scalping bot** for acquiring scarce Pokemon products at MSRP. In this project, scalping means fast automated acquisition for the owner's personal collection and use, not resale. It uses only consumer accounts and payment methods owned by the project owner. It automates a workflow the operator would otherwise perform manually: watching a bounded set of product pages, opening the site when a product returns to stock, and completing checkout within configured quantity and price limits. It is not used for bot sales, managed purchasing, or commercial product-data collection.
+
+"Internal only" describes the bot's operation and source code: it is not exposed as a product or service. Separately prepared, redacted architecture notes may still be published without exposing operational techniques or personal data.
 
 Spotter is **not**:
 
-- A resale/scalping operation targeting other buyers. Purchase caps are enforced per drop.
 - A service offered to third parties. There is no multi-tenant surface.
 - A denial-of-service tool. Poll rate is bounded per retailer and adapts to server signal (see `retailers.rate_limit_hint` in Postgres).
-- A price-scraping data product. Observations exist to detect the operator-relevant transitions (in-stock, price change) and are retained ≤30 days.
+- A price-scraping data product. Observations exist to detect the operator-relevant transitions (in-stock, price change) and are retained for at most 30 days.
 
 ## Rules of engagement (per-target)
 
 Every retailer target has a written posture in `docs/retailers/<name>.md` covering:
 
-1. **Terms-of-Service reading** as of a dated snapshot. If checkout automation is expressly prohibited, we do not build a checkout worker; the retailer stays as a monitor/alert-only target.
-2. **`robots.txt` compliance** for read-only monitor endpoints. If a path is disallowed, we do not poll it; we find a public API or drop the retailer.
-3. **Rate ceiling** below the retailer's published guidance where one exists; below 1 request/second per IP where it does not.
-4. **Account ownership** — checkout uses only the operator's own accounts and payment methods. No account rental, no synthetic accounts, no shared credentials.
+1. **Terms-of-Service reading** as of a dated snapshot. Restrictions, account-ban risk, and cancellation risk are documented for operator awareness. They do not by themselves veto an internal personal-use implementation.
+2. **`robots.txt` review** for monitor and checkout paths. Disallowed paths are documented and traffic is minimized, but `robots.txt` is treated as crawler guidance rather than an authorization boundary.
+3. **Rate ceiling** configured per retailer, with bounded aggregate concurrency, `Retry-After` handling, and automatic stops on sustained error or ban signals.
+4. **Account ownership:** checkout uses only the operator's own accounts and payment methods. No account rental, no synthetic accounts, no shared credentials.
 
 ## What we will not do
 
@@ -35,15 +36,15 @@ These are hard invariants, enforced at code level where possible and by review w
 
 ## Redaction contract
 
-Every sink (logs, metrics, event payloads, database columns visible to non-privileged roles, error traces sent to any LLM) applies a redaction layer that strips: account credentials, session cookies, CVVs, full PANs (masked to last-4), TOTP seeds, proxy credentials, shipping-address street lines, and personal email addresses. Redaction is verified by a dedicated test suite (`tests/redaction/`); any new field added to a redactable payload requires a matching redaction rule and test.
+Every future sink that can carry operator data must apply a redaction layer that strips account credentials, session cookies, CVVs, full PANs, TOTP seeds, proxy credentials, shipping-address street lines, and personal email addresses. The current repository contains the redaction rules schema but not runtime application or a complete payload test suite. Checkout cannot be considered ready until that gap is closed.
 
-## LLM boundary
+## Planned LLM boundary
 
-An LLM is called for *classification suggestions* on `unclassified` failure signatures only, and only after redaction. Its output is advisory: it may propose a bucket + confidence, but it may not modify state, and no retry policy triggers off an LLM output alone. A human operator promotes an LLM-proposed bucket to a real one via `spotter-cli triage promote`. Signatures without a promoted bucket stay `unclassified` and appear in the daily digest until reclassified.
+When advisory classification is implemented, an LLM may be called for suggestions on `unclassified` failure signatures only and only after redaction. Its output may not modify state or trigger retry policy. Human promotion and the daily digest are also planned; neither workflow is implemented yet.
 
 ## When we disagree with a target
 
-If a retailer flips a defense and we cannot bypass it within our posture, the correct answer is "we can't automate that retailer right now." Not "let's try a technique we would be uncomfortable describing to an interviewer." The `docs/anti-bot.md` case-study log records both wins and walk-aways.
+Retailer defenses may be handled only within the remaining hard boundaries: operator-owned accounts, no credential attacks, no purchase-limit bypass, no service degradation, and no third-party data. Terms conflicts are recorded as account and cancellation risk rather than described as retailer approval.
 
 ## Portfolio publication
 
@@ -51,6 +52,6 @@ Public artifacts (resume-linked notes, conference-talk-shaped write-ups) are dra
 
 1. **Manual redaction pass** by the operator.
 2. **Leak scanner** run against the redacted draft using the operator's leak-check tool.
-3. **Second-opinion review** — a colleague, an LLM (Codex or equivalent), or both, checking for anything the operator would not want a hiring manager, retailer counsel, or the operator's future employer to read.
+3. **Second-opinion review:** a colleague, an LLM (Codex or equivalent), or both, checking for anything the operator would not want a hiring manager, retailer counsel, or the operator's future employer to read.
 
-Sensitive adversarial techniques stay in the private repo. What ships publicly is architecture, engineering judgment, and failure-taxonomy learnings — not exploits.
+Sensitive adversarial techniques stay in the private repo. Public material covers architecture, engineering judgment, and failure-taxonomy learnings, not exploits.

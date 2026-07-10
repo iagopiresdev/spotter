@@ -1,6 +1,7 @@
 {
-  "version": "v1.0.0",
-  "description": "Held-out eval fixtures for the triage classifier. Each entry pairs a redacted Evidence bundle with the bucket a human triage engineer would assign. Precision + recall are computed against these labels on every ship. If a real-world failure lands and cannot be reproduced from this file, add it — the file is the classifier's ground truth.",
+  "version": "v1.1.0",
+  "role": "spec",
+  "description": "Co-authored specification fixtures for triage classifier v1.1.0. Each entry pairs a redacted Evidence bundle with the canonical bucket produced by the documented evidence hierarchy.",
   "cases": [
     {
       "name": "target-akamai-403-no-dom-evidence",
@@ -212,7 +213,7 @@
         "error_message": "challenge presented; verify you are human",
         "dom_snapshot_contains_captcha": true
       },
-      "expected_bucket": "captcha_wall_akamai"
+      "expected_bucket": "unclassified"
     },
     {
       "name": "walmart-500-transient",
@@ -266,7 +267,7 @@
     },
 
     {
-      "_section": "adversarial cases — real-world edges that could plausibly trip the classifier. Each of these was written to test a rule's boundary, not to make the number look pretty."
+      "_section": "adversarial cases - real-world edges that could plausibly trip the classifier. Each of these was written to test a rule's boundary, not to make the number look pretty."
     },
 
     {
@@ -277,7 +278,7 @@
         "error_message": "challenge presented",
         "dom_snapshot_contains_captcha": true
       },
-      "expected_bucket": "captcha_wall_akamai"
+      "expected_bucket": "unclassified"
     },
     {
       "name": "adv-timeout-without-playwright-step-is-not-playwright",
@@ -365,7 +366,7 @@
         "captcha_provider": "cloudflare_turnstile",
         "error_message": "turnstile challenge"
       },
-      "expected_bucket": "captcha_wall_akamai"
+      "expected_bucket": "unclassified"
     },
     {
       "name": "adv-target-403-then-captcha-body-mentions-challenge",

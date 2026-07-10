@@ -3,12 +3,12 @@
 // Generates Go event structs in pkg/events/ from the Zod schemas in
 // ts/events/schema.ts. Zod is the source of truth; Go is generated.
 //
-// Runs on npm test / make codegen-events. Fails CI if pkg/events/generated.go
-// has drifted from what the current Zod schemas would produce.
+// `make codegen-events` writes the file. `npm run codegen-events:check` fails
+// verification without modifying the worktree when generated output drifts.
 //
 // This is a small, deliberately-limited generator. It only handles the
 // shapes we actually use in ts/events/schema.ts: string, number.int, number,
-// boolean, nullable, enum, array, discriminated union with a `type`
+// boolean, nullable, refined, enum, array, discriminated union with a `type`
 // literal discriminator. Growing beyond that requires updating this file.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -55,6 +55,10 @@ function goTypeFor(schema: ZodTypeAny): string {
     case "ZodNullable": {
       const inner = (def as { innerType: ZodTypeAny }).innerType;
       return `*${goTypeFor(inner)}`;
+    }
+    case "ZodEffects": {
+      const inner = (def as { schema: ZodTypeAny }).schema;
+      return goTypeFor(inner);
     }
     case "ZodArray": {
       const inner = (def as { type: ZodTypeAny }).type;
@@ -113,6 +117,20 @@ ${importLine}
 `;
 
   const body = `${header}${rendered}\n`;
+  const checkOnly = process.argv.includes("--check");
+  if (checkOnly) {
+    let current: string;
+    try {
+      current = await readFile(OUTPUT, "utf8");
+    } catch {
+      throw new Error(`${OUTPUT} is missing; run make codegen-events`);
+    }
+    if (current !== body) {
+      throw new Error(`${OUTPUT} is stale; run make codegen-events`);
+    }
+    console.log(`verified ${OUTPUT}`);
+    return;
+  }
 
   await mkdir(dirname(OUTPUT), { recursive: true });
   await writeFile(OUTPUT, body, "utf8");

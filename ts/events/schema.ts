@@ -45,6 +45,40 @@ export type StockStatus = z.infer<typeof StockStatus>;
 export const SignalSource = z.enum(["twitter", "discord", "reddit", "manual"]);
 export type SignalSource = z.infer<typeof SignalSource>;
 
+const HTTPProductURLPattern =
+  /^[Hh][Tt][Tt][Pp][Ss]?:\/\/((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?::([0-9]{1,5}))?(?:[/?#](?:[\x21-\x24\x26-\x5b\x5d-\x7e]|%[0-9A-Fa-f]{2})*)?$/;
+
+function hasValidHTTPProductAuthority(value: string): boolean {
+  const match = HTTPProductURLPattern.exec(value);
+  const hostname = match?.[1];
+  const port = match?.[2];
+  if (hostname === undefined) {
+    return false;
+  }
+
+  if (
+    hostname.length > 253 ||
+    (hostname.toLowerCase() !== "localhost" && !hostname.includes("."))
+  ) {
+    return false;
+  }
+
+  const terminalLabel = hostname.slice(hostname.lastIndexOf(".") + 1);
+  if (!/[a-z]/i.test(terminalLabel)) {
+    return false;
+  }
+  if (port === undefined) {
+    return true;
+  }
+  const portNumber = Number.parseInt(port, 10);
+  return portNumber >= 1 && portNumber <= 65_535;
+}
+
+const HTTPProductURL = z
+  .string()
+  .regex(HTTPProductURLPattern)
+  .refine(hasValidHTTPProductAuthority, "URL hostname or port is invalid");
+
 export const EventType = z.enum([
   "drop-detected",
   "stock-transition",
@@ -62,12 +96,16 @@ export type EventType = z.infer<typeof EventType>;
 // Common envelope
 // ---------------------------------------------------------------------------
 
-const Envelope = z.object({
-  event_id: z.string().uuid(),
-  ts_ms: z.number().int().nonnegative(),
-  trace_id: z.string().min(1),
-  idempotency_key: z.string().min(1).nullable(),
-});
+const Envelope = z
+  .object({
+    event_id: z.string().uuid(),
+    ts_ms: z.number().int().nonnegative(),
+    trace_id: z.string().min(1),
+    idempotency_key: z.string().min(1).nullable(),
+  })
+  .strict();
+
+const RequiredIdempotencyKey = z.string().min(1);
 
 // ---------------------------------------------------------------------------
 // Payloads
@@ -77,7 +115,7 @@ const DropDetected = Envelope.extend({
   type: z.literal("drop-detected"),
   retailer: RetailerSlug,
   external_sku: z.string().min(1).nullable(),
-  url: z.string().url(),
+  url: HTTPProductURL,
   price_usd: z.number().nonnegative().nullable(),
   source: SignalSource,
   source_confidence: z.number().min(0).max(1),
@@ -104,6 +142,7 @@ const PriceDrop = Envelope.extend({
 });
 
 const CheckoutAttemptStarted = Envelope.extend({
+  idempotency_key: RequiredIdempotencyKey,
   type: z.literal("checkout-attempt-started"),
   attempt_id: z.number().int().positive(),
   retailer: RetailerSlug,
@@ -114,6 +153,7 @@ const CheckoutAttemptStarted = Envelope.extend({
 });
 
 const CheckoutAttemptSucceeded = Envelope.extend({
+  idempotency_key: RequiredIdempotencyKey,
   type: z.literal("checkout-attempt-succeeded"),
   attempt_id: z.number().int().positive(),
   order_id: z.number().int().positive(),
@@ -125,6 +165,7 @@ const CheckoutAttemptSucceeded = Envelope.extend({
 });
 
 const CheckoutAttemptFailed = Envelope.extend({
+  idempotency_key: RequiredIdempotencyKey,
   type: z.literal("checkout-attempt-failed"),
   attempt_id: z.number().int().positive(),
   retailer: RetailerSlug,
@@ -159,8 +200,10 @@ const CaptchaKillSwitchTripped = Envelope.extend({
 });
 
 const RetryScheduled = Envelope.extend({
+  idempotency_key: RequiredIdempotencyKey,
   type: z.literal("retry-scheduled"),
   attempt_id: z.number().int().positive(),
+  bucket_slug: z.string().min(1),
   next_attempt_at_ms: z.number().int().positive(),
   escalation_action: z
     .enum([

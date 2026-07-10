@@ -9,8 +9,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "biome check ts scripts tests",
+    "test": "tsx --test tests/events/schema.test.ts",
     "codegen-events": "tsx scripts/codegen-events.ts",
-    "verify": "npm run lint && npm run typecheck"
+    "codegen-events:check": "tsx scripts/codegen-events.ts --check",
+    "verify": "npm run lint && npm run typecheck && npm run test && npm run codegen-events:check"
   },
   "dependencies": {
     "zod": "^3.23.8"

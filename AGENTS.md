@@ -17,14 +17,14 @@ Cross-language retail-drop tracking + checkout service. Three layers, one Postgr
 2. **Signals (Node/TS)** — Twitter, Discord (bot-only, no self-bot), Reddit ingestion. Publishes `drop-detected` through the same outbox.
 3. **Checkout (Node/TS)** — Playwright + Stagehand workers consume events, take profile + proxy, land orders. Every attempt writes an `attempts` row with the full evidence model (trace URI, HAR, DOM snapshot, screenshot, proxy history, classifier version + confidence, remediation outcome) and a `bucket_id`. `unclassified` is a real bucket that pages the operator daily until reclassified.
 
-Scope in v2: **one retailer, Target US, end-to-end.** Other retailers exist as monitor targets only, and only after their `docs/retailers/<slug>.md` posture doc is written.
+Current monitoring scope: **Pokemon Center US is primary and Target US is secondary.** Checkout remains unimplemented. Every added retailer still requires a posture document under `docs/retailers/` before its adapter lands.
 
 ## Validation Gate
 
 Run all of these before considering a slice done:
 
 ```sh
-make verify         # go vet + go test ./... + npm run verify + pytest + goose validate + redaction tests
+make verify         # static checks, TS verification, optional pytest, migration validation, and disposable-DB live tests
 ```
 
 If the change touches checkout, payment, or external integrations, also run a real canary against the affected retailer (see `scripts/canaries/`).
@@ -32,13 +32,13 @@ If the change touches checkout, payment, or external integrations, also run a re
 ## Domain Boundaries (do not collapse)
 
 - `cmd/` — Go binary entrypoints only. Parse flags/env, wire dependencies, hand off to `internal/`.
-- `internal/tracker/` — Retailer-specific stock polling. Emits `stock-transition`. Never touches money.
+- `internal/tracker/` — Retailer-specific stock polling for Pokemon Center US and Target US. Emits `stock-transition`. Never touches money.
 - `internal/eventbus/` — Durable outbox pattern: writes to `event_log` in the same transaction as state changes, relays new rows to `LISTEN/NOTIFY` subscribers, tracks consumer offsets, dead-letters poison events to `event_dead_letter`. Optional NATS driver behind the same interface.
 - `internal/proxy/` — ISP/residential proxy pool with per-retailer affinity rotation. Never logs raw proxy credentials.
 - `internal/store/` — sqlc-generated Postgres access. Migrations live in `migrations/` (goose).
 - `pkg/events/` — Go event structs mirroring `ts/events/` Zod schemas. Generated from the Zod source; do not hand-edit.
 - `ts/signals/` — Read-only ingestion. Never makes a purchase. Emits `drop-detected`. Discord uses a bot account in bot-permitted servers only; no self-bot code paths.
-- `ts/checkout/<retailer>/` — Per-retailer purchase workers. The only path that touches money. Gated by DB-level SKU allowlist. In v2, only `ts/checkout/target/` exists.
+- `ts/checkout/<retailer>/` — Planned per-retailer purchase workers. The only future path that may touch money. Gated by the DB-level SKU allowlist. No checkout worker exists yet.
 - `ts/checkout/formfill/` — Iframes, shadow DOM, hydration-race settle detection, address normalization, synthetic input/change/blur dispatch, per-field confidence, post-submit server-validation parsing.
 - `ts/checkout/captcha/` — 2Captcha + CapMonster drivers behind `solver.ts`. Vision fallback calls `py/vision/captcha_classify.py` as a subprocess.
 - `ts/profiles/` — Account, payment method, shipping address management. Column-level AES-256-GCM at rest. CVV is never persisted — TTY-prompted per attempt, streamed into browser context, discarded.
@@ -91,6 +91,7 @@ Dependency direction is one-way: `cmd → internal → { tracker, eventbus, prox
 Live in `scripts/canaries/`. Use disposable state roots and read-only against retailers wherever possible. When a canary finds a bug, add a regression test before closing the work.
 
 - `go run ./scripts/canaries/tracker-target` (read-only Redsky probe via the Go tracker)
+- `POKEMONCENTER_US_SKU=<sku> go run ./scripts/canaries/tracker-pokemoncenter-us` (read-only public catalog probe)
 - `npx tsx ./scripts/canaries/signal-twitter.ts` (read-only syndication probe)
 - `npx tsx ./scripts/canaries/event-bus.ts` (end-to-end outbox + LISTEN/NOTIFY + dead-letter round-trip)
 - `npx tsx ./scripts/canaries/checkout-target-dry.ts` (checkout smoke, dry-run only, real Playwright + real proxy, no order submit)

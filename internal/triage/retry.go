@@ -1,4 +1,4 @@
-// Retry engine — reads retry_policies for a bucket, decides the next attempt
+// Retry engine - reads retry_policies for a bucket, decides the next attempt
 // timing + escalation, and emits a retry-scheduled event through the outbox.
 //
 // Policy is data, not code. The classifier picks a bucket; this file translates
@@ -8,6 +8,7 @@ package triage
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iagopiresdev/spotter/internal/eventbus"
+	"github.com/iagopiresdev/spotter/pkg/events"
 )
 
 // EscalationAction mirrors the enum in retry_policies. Codes are stable
@@ -97,11 +99,12 @@ func (e *Engine) Schedule(ctx context.Context, traceID string, attemptID int64, 
 		}, nil
 	}
 	delay := computeBackoff(pol.Backoff, pol.BaseDelay, prevAttempts, pol.JitterMs)
-	next := time.Now().Add(delay)
+	proposedNext := time.Now().Add(delay)
 
 	// Emit the retry-scheduled event durably in a fresh tx so the caller's
 	// checkout worker does not have to hold a tx across the wall time.
-	if err := e.emitRetry(ctx, traceID, attemptID, pol, next); err != nil {
+	next, err := e.emitRetry(ctx, traceID, attemptID, bucketSlug, prevAttempts, proposedNext)
+	if err != nil {
 		return Decision{}, err
 	}
 	return Decision{
@@ -160,25 +163,28 @@ func (e *Engine) loadPolicy(ctx context.Context, bucketSlug string) (Policy, err
 	return pol, nil
 }
 
-func (e *Engine) emitRetry(ctx context.Context, traceID string, attemptID int64, pol Policy, next time.Time) error {
-	payload := map[string]any{
-		"type":               "retry-scheduled",
-		"event_id":           uuid.NewString(),
-		"ts_ms":              time.Now().UnixMilli(),
-		"trace_id":           traceID,
-		"idempotency_key":    nil,
-		"attempt_id":         attemptID,
-		"next_attempt_at_ms": next.UnixMilli(),
-		"escalation_action":  string(EscalationNone),
-		"bucket_slug":        pol.BucketSlug,
+func (e *Engine) emitRetry(ctx context.Context, traceID string, attemptID int64, bucketSlug string, prevAttempts int, next time.Time) (time.Time, error) {
+	retryOrdinal := prevAttempts + 1
+	key := retryIdempotencyKey(attemptID, bucketSlug, retryOrdinal)
+	escalation := string(EscalationNone)
+	event := events.Event_RetryScheduled{
+		EventId:          uuid.NewString(),
+		TsMs:             time.Now().UnixMilli(),
+		TraceId:          traceID,
+		IdempotencyKey:   key,
+		Type:             "retry-scheduled",
+		AttemptId:        attemptID,
+		BucketSlug:       bucketSlug,
+		NextAttemptAtMs:  next.UnixMilli(),
+		EscalationAction: &escalation,
 	}
-	raw, err := json.Marshal(payload)
+	raw, err := json.Marshal(event)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	tx, err := e.DB.BeginTx(ctx, nil)
+	tx, err := e.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	committed := false
 	defer func() {
@@ -187,19 +193,54 @@ func (e *Engine) emitRetry(ctx context.Context, traceID string, attemptID int64,
 		}
 	}()
 	if _, err := eventbus.Publish(ctx, tx, eventbus.Envelope{
-		EventID: payload["event_id"].(string),
-		Type:    "retry-scheduled",
-		TsMs:    payload["ts_ms"].(int64),
-		TraceID: traceID,
-		Payload: raw,
+		EventID:        event.EventId,
+		Type:           event.Type,
+		TsMs:           event.TsMs,
+		TraceID:        event.TraceId,
+		IdempotencyKey: &event.IdempotencyKey,
+		Payload:        raw,
 	}); err != nil {
-		return err
+		if errors.Is(err, eventbus.ErrIdempotencyConflict) {
+			persistedNext, replayErr := persistedRetryTime(ctx, tx, key, attemptID, bucketSlug)
+			if replayErr == nil {
+				return persistedNext, nil
+			}
+			return time.Time{}, errors.Join(err, replayErr)
+		}
+		return time.Time{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	committed = true
-	return nil
+	return time.UnixMilli(event.NextAttemptAtMs), nil
+}
+
+func persistedRetryTime(ctx context.Context, tx *sql.Tx, key string, attemptID int64, bucketSlug string) (time.Time, error) {
+	var raw []byte
+	var storedKey string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT payload_json, idempotency_key
+		  FROM event_log
+		 WHERE idempotency_key = $1
+	`, key).Scan(&raw, &storedKey); err != nil {
+		return time.Time{}, fmt.Errorf("triage.persistedRetryTime: %w", err)
+	}
+	var event events.Event_RetryScheduled
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return time.Time{}, fmt.Errorf("triage.persistedRetryTime: decode: %w", err)
+	}
+	if storedKey != key || event.IdempotencyKey != key ||
+		event.Type != "retry-scheduled" || event.AttemptId != attemptID || event.BucketSlug != bucketSlug || event.NextAttemptAtMs <= 0 ||
+		event.EscalationAction == nil || *event.EscalationAction != string(EscalationNone) {
+		return time.Time{}, errors.New("triage.persistedRetryTime: idempotency key belongs to a different retry decision")
+	}
+	return time.UnixMilli(event.NextAttemptAtMs), nil
+}
+
+func retryIdempotencyKey(attemptID int64, bucketSlug string, retryOrdinal int) string {
+	encodedBucket := base64.RawURLEncoding.EncodeToString([]byte(bucketSlug))
+	return fmt.Sprintf("triage:retry-scheduled:bucket:%s:attempt:%d:ordinal:%d", encodedBucket, attemptID, retryOrdinal)
 }
 
 // ---------------------------------------------------------------------------
