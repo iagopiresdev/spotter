@@ -238,8 +238,9 @@ func printStatus(report operatorstate.StatusReport) {
 		report.EventHeadID,
 	)
 	printSKUs(report.SKUs)
+	printRetailerRequestsTo(os.Stdout, report.RetailerRequests)
 	if len(report.Consumers) == 0 {
-		fmt.Println("consumers: none")
+		fmt.Println("\nconsumers: none")
 		return
 	}
 	fmt.Printf("\n%-32s %-9s %8s %8s %8s %s\n", "consumer", "health", "offset", "lag", "failures", "dead_letters")
@@ -251,6 +252,30 @@ func printStatus(report operatorstate.StatusReport) {
 			consumer.EventLag,
 			consumer.FailureCount,
 			consumer.DeadLetters,
+		)
+	}
+}
+
+func printRetailerRequestsTo(writer io.Writer, requests []operatorstate.RetailerRequestStatus) {
+	if len(requests) == 0 {
+		fmt.Fprintln(writer, "\nretailer request state: none")
+		return
+	}
+	fmt.Fprintln(writer, "\nretailer request state:")
+	fmt.Fprintf(writer, "%-18s %-25s %-30s %-24s %s\n",
+		"retailer",
+		"next_request_at",
+		"consecutive_challenge_failures",
+		"last_failure_code",
+		"updated_at",
+	)
+	for _, request := range requests {
+		fmt.Fprintf(writer, "%-18s %-25s %-30d %-24s %s\n",
+			request.Retailer,
+			optionalTime(request.NextRequestAt),
+			request.ConsecutiveChallengeFailures,
+			optionalString(request.LastFailureCode),
+			request.UpdatedAt.UTC().Format(time.RFC3339),
 		)
 	}
 }
@@ -313,4 +338,11 @@ func optionalPrice(value *float64) string {
 		return "-"
 	}
 	return fmt.Sprintf("$%.2f", *value)
+}
+
+func optionalTime(value *time.Time) string {
+	if value == nil {
+		return "-"
+	}
+	return value.UTC().Format(time.RFC3339)
 }

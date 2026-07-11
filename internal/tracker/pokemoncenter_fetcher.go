@@ -14,12 +14,20 @@ import (
 
 const defaultPokemonCenterSessionTTL = 15 * time.Minute
 
+// RetailerRequestGateStore persists request reservations and shared result
+// cooldowns for one retailer.
+type RetailerRequestGateStore interface {
+	Reserve(context.Context, int64, time.Duration) error
+	RecordResult(context.Context, int64, time.Duration, error) error
+}
+
 // PokemonCenterFetcher adapts the cookie-backed Pokemon Center US public
 // catalog to the retailer-neutral tracker contract.
 type PokemonCenterFetcher struct {
 	UserAgent     string
 	SessionTTL    time.Duration
 	BeforeRequest func(context.Context, SKU) error
+	RequestGate   RetailerRequestGateStore
 
 	gateOnce      sync.Once
 	turn          chan struct{}
@@ -67,9 +75,17 @@ func (f *PokemonCenterFetcher) Fetch(ctx context.Context, sku SKU, reservation *
 		return Observation{}, err
 	}
 	defer f.releaseTurn()
+	if err := f.checkActive(ctx, sku, reservation.HTTPClient.Timeout); err != nil {
+		return Observation{}, err
+	}
 	client := f.pacedClient(reservation.HTTPClient, sku)
 	defer func() {
-		f.recordResult(fetchErr, sku.PollInterval)
+		resultCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := f.recordFetchResult(resultCtx, sku, fetchErr); err != nil {
+			observation = Observation{}
+			fetchErr = retailerRequestGateFailure(err)
+		}
 	}()
 
 	session := f.sessionFor(reservation.HTTPClient)
@@ -114,8 +130,17 @@ func (f *PokemonCenterFetcher) pacedClient(base *http.Client, sku SKU) *http.Cli
 		transport = http.DefaultTransport
 	}
 	client.Transport = pokemonCenterRoundTripper(func(request *http.Request) (*http.Response, error) {
-		if err := f.waitForTurn(request.Context()); err != nil {
+		if err := f.checkActive(request.Context(), sku, networkTimeout); err != nil {
 			return nil, err
+		}
+		if f.RequestGate != nil {
+			if err := f.RequestGate.Reserve(request.Context(), sku.RetailerID, sku.PollInterval); err != nil {
+				return nil, retailerRequestGateFailure(err)
+			}
+		} else {
+			if err := f.waitForTurn(request.Context()); err != nil {
+				return nil, err
+			}
 		}
 		var operationCtx context.Context
 		var cancel context.CancelFunc
@@ -125,13 +150,13 @@ func (f *PokemonCenterFetcher) pacedClient(base *http.Client, sku SKU) *http.Cli
 			operationCtx, cancel = context.WithCancel(request.Context())
 		}
 		pacedRequest := request.Clone(operationCtx)
-		if f.BeforeRequest != nil {
-			if err := f.BeforeRequest(pacedRequest.Context(), sku); err != nil {
-				cancel()
-				return nil, err
-			}
+		if err := f.checkActive(pacedRequest.Context(), sku, 0); err != nil {
+			cancel()
+			return nil, err
 		}
-		f.markAttempt(sku.PollInterval)
+		if f.RequestGate == nil {
+			f.markAttempt(sku.PollInterval)
+		}
 		response, err := transport.RoundTrip(pacedRequest)
 		if err != nil {
 			cancel()
@@ -145,6 +170,18 @@ func (f *PokemonCenterFetcher) pacedClient(base *http.Client, sku SKU) *http.Cli
 		return response, nil
 	})
 	return &client
+}
+
+func (f *PokemonCenterFetcher) checkActive(ctx context.Context, sku SKU, timeout time.Duration) error {
+	if f.BeforeRequest == nil {
+		return nil
+	}
+	if timeout <= 0 {
+		return f.BeforeRequest(ctx, sku)
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return f.BeforeRequest(checkCtx, sku)
 }
 
 func (f *PokemonCenterFetcher) sessionFor(client *http.Client) *pokemonCenterSession {
@@ -229,9 +266,8 @@ func (f *PokemonCenterFetcher) recordResult(err error, interval time.Duration) {
 		f.banFailures++
 		cooldown = backoffDuration(interval, f.banFailures, 15*time.Minute)
 	}
-	var retryAfterErr interface{ RetryAfterDuration() time.Duration }
-	if errors.As(err, &retryAfterErr) && retryAfterErr.RetryAfterDuration() > cooldown {
-		cooldown = retryAfterErr.RetryAfterDuration()
+	if retryAfter := retryAfterDelay(err); retryAfter > cooldown {
+		cooldown = retryAfter
 	}
 	if cooldown <= 0 {
 		return
@@ -240,6 +276,14 @@ func (f *PokemonCenterFetcher) recordResult(err error, interval time.Duration) {
 	if next.After(f.nextRequestAt) {
 		f.nextRequestAt = next
 	}
+}
+
+func (f *PokemonCenterFetcher) recordFetchResult(ctx context.Context, sku SKU, resultErr error) error {
+	if f.RequestGate != nil {
+		return f.RequestGate.RecordResult(ctx, sku.RetailerID, sku.PollInterval, resultErr)
+	}
+	f.recordResult(resultErr, sku.PollInterval)
+	return nil
 }
 
 func isUnauthorized(err error) bool {

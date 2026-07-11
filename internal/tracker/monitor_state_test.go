@@ -189,6 +189,12 @@ func TestMonitorFailureCodesAreStableAndRedacted(t *testing.T) {
 		{name: "rate limited", err: statusTestError{status: 429}, want: "retailer_429"},
 		{name: "server failure", err: statusTestError{status: 503}, want: "retailer_5xx"},
 		{name: "challenge", err: banSignalTestError{}, want: "retailer_challenge"},
+		{name: "invalid pacing", err: ErrInvalidRetailerRequestDelay, want: "retailer_pacing_invalid"},
+		{
+			name: "request state unavailable",
+			err:  retailerRequestGateFailure(errors.New("database details")),
+			want: "retailer_request_state_unavailable",
+		},
 		{name: "pool exhausted", err: proxy.ErrPoolExhausted, want: "proxy_pool_exhausted"},
 		{
 			name: "unknown details",

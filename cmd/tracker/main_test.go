@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,22 @@ func TestRetailerFetcherFactoryPreservesPokemonCenterStateAcrossReconciliation(t
 	}
 }
 
+func TestRetailerFetcherFactoryConfiguresPersistentPokemonCenterGate(t *testing.T) {
+	db := &sql.DB{}
+	factory := newRetailerFetcherFactory(mapLookup(nil), db)
+	if _, err := factory.build([]tracker.SKU{{Retailer: "pokemoncenter_us"}}); err != nil {
+		t.Fatalf("build Pokemon Center router: %v", err)
+	}
+	fetcher, ok := factory.pokemonCenter.(*tracker.PokemonCenterFetcher)
+	if !ok {
+		t.Fatalf("Pokemon Center adapter = %T", factory.pokemonCenter)
+	}
+	gate, ok := fetcher.RequestGate.(*tracker.RetailerRequestGate)
+	if !ok || gate.DB != db {
+		t.Fatalf("Pokemon Center request gate = %#v", fetcher.RequestGate)
+	}
+}
+
 func TestPollIntervalUsesRetailerDefaultsAndBoundsConfiguration(t *testing.T) {
 	for _, test := range []struct {
 		retailer string
@@ -72,6 +89,7 @@ func TestPollIntervalUsesRetailerDefaultsAndBoundsConfiguration(t *testing.T) {
 		{retailer: "pokemoncenter_us", want: 30 * time.Second},
 		{retailer: "target", want: 8 * time.Second},
 		{retailer: "pokemoncenter_us", hint: "45s", want: 45 * time.Second},
+		{retailer: "pokemoncenter_us", hint: "2h", want: 2 * time.Hour},
 	} {
 		got, err := pollInterval(test.retailer, test.hint)
 		if err != nil {

@@ -190,6 +190,8 @@ cleanup() {
   local exit_status=$?
   set +e
   cleanup_dev_supervisor || true
+  stop_pid "$SECOND_TRACKER_PID" || true
+  SECOND_TRACKER_PID=""
   stop_relay || true
   stop_tracker || true
   clear_dev_artifacts
@@ -197,10 +199,55 @@ cleanup() {
   [[ -z "$RELAY_LOG" ]] || rm -f "$RELAY_LOG"
   [[ -z "$TRACKER_BIN" ]] || rm -f "$TRACKER_BIN"
   [[ -z "$TRACKER_LOG" ]] || rm -f "$TRACKER_LOG"
+  [[ -z "$SECOND_TRACKER_LOG" ]] || rm -f "$SECOND_TRACKER_LOG"
   if [[ "$DB_CREATED" == "1" && "${KEEP_VERIFY_DB:-0}" != "1" ]]; then
     drop_verify_database >/dev/null 2>&1 || true
   fi
   return "$exit_status"
+}
+
+check_tracker_singleton() {
+  local duplicate_timeout_ticks=30
+  local duplicate_status
+  local exited=0
+  local tick
+
+  log "checking tracker singleton ownership"
+  SECOND_TRACKER_LOG="$(mktemp "${TMPDIR:-/tmp}/spotter-second-tracker-log.XXXXXX")"
+  TARGET_REDSKY_KEY="" "$TRACKER_BIN" >"$SECOND_TRACKER_LOG" 2>&1 &
+  SECOND_TRACKER_PID=$!
+
+  for ((tick = 0; tick < duplicate_timeout_ticks; tick++)); do
+    if ! kill -0 "$SECOND_TRACKER_PID" 2>/dev/null; then
+      exited=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "$exited" != "1" ]]; then
+    sed -n '1,160p' "$SECOND_TRACKER_LOG" >&2
+    fail "second tracker did not reject duplicate ownership promptly"
+  fi
+
+  if wait "$SECOND_TRACKER_PID"; then
+    duplicate_status=0
+  else
+    duplicate_status=$?
+  fi
+  SECOND_TRACKER_PID=""
+  [[ "$duplicate_status" != "0" ]] || {
+    sed -n '1,160p' "$SECOND_TRACKER_LOG" >&2
+    fail "second tracker returned success after duplicate ownership"
+  }
+  grep -F '"failure_code":"tracker_already_running"' "$SECOND_TRACKER_LOG" >/dev/null || {
+    sed -n '1,160p' "$SECOND_TRACKER_LOG" >&2
+    fail "second tracker did not report tracker_already_running"
+  }
+  kill -0 "$TRACKER_PID" 2>/dev/null \
+    || fail "duplicate ownership attempt stopped the first tracker"
+
+  rm -f "$SECOND_TRACKER_LOG"
+  SECOND_TRACKER_LOG=""
 }
 
 check_dynamic_tracker_reconciliation() {

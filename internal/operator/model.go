@@ -87,13 +87,24 @@ type ConsumerStatus struct {
 	Stale            bool       `json:"stale"`
 }
 
+// RetailerRequestStatus is the persisted retailer-wide pacing and challenge
+// state exposed to the operator.
+type RetailerRequestStatus struct {
+	Retailer                     string     `json:"retailer"`
+	NextRequestAt                *time.Time `json:"next_request_at"`
+	ConsecutiveChallengeFailures int        `json:"consecutive_challenge_failures"`
+	LastFailureCode              *string    `json:"last_failure_code"`
+	UpdatedAt                    time.Time  `json:"updated_at"`
+}
+
 type StatusReport struct {
-	Status       string           `json:"status"`
-	GeneratedAt  time.Time        `json:"generated_at"`
-	EnabledSKUs  int              `json:"enabled_skus"`
-	EventHeadID  int64            `json:"event_head_id"`
-	SKUs         []SKURecord      `json:"skus"`
-	Consumers    []ConsumerStatus `json:"consumers"`
-	DegradedSKUs int              `json:"degraded_skus"`
-	StaleSKUs    int              `json:"stale_skus"`
+	Status           string                  `json:"status"`
+	GeneratedAt      time.Time               `json:"generated_at"`
+	EnabledSKUs      int                     `json:"enabled_skus"`
+	EventHeadID      int64                   `json:"event_head_id"`
+	SKUs             []SKURecord             `json:"skus"`
+	RetailerRequests []RetailerRequestStatus `json:"retailer_requests"`
+	Consumers        []ConsumerStatus        `json:"consumers"`
+	DegradedSKUs     int                     `json:"degraded_skus"`
+	StaleSKUs        int                     `json:"stale_skus"`
 }

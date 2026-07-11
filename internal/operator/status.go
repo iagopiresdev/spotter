@@ -53,6 +53,10 @@ func (s *Store) Status(ctx context.Context) (StatusReport, error) {
 			report.StaleSKUs++
 		}
 	}
+	report.RetailerRequests, err = s.retailerRequestStatuses(ctx)
+	if err != nil {
+		return StatusReport{}, err
+	}
 
 	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM event_log`).Scan(&report.EventHeadID); err != nil {
 		return StatusReport{}, err
@@ -75,6 +79,47 @@ func (s *Store) Status(ctx context.Context) (StatusReport, error) {
 		report.Status = "starting"
 	}
 	return report, nil
+}
+
+func (s *Store) retailerRequestStatuses(ctx context.Context) ([]RetailerRequestStatus, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT retailer.slug,
+		       state.next_request_at,
+		       state.consecutive_challenge_failures,
+		       state.last_failure_code,
+		       state.updated_at
+		  FROM retailer_request_state AS state
+		  JOIN retailers AS retailer ON retailer.id = state.retailer_id
+		 ORDER BY CASE retailer.slug WHEN 'pokemoncenter_us' THEN 0 ELSE 1 END,
+		          retailer.slug
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var statuses []RetailerRequestStatus
+	for rows.Next() {
+		var status RetailerRequestStatus
+		var nextRequestAt sql.NullTime
+		var failureCode sql.NullString
+		if err := rows.Scan(
+			&status.Retailer,
+			&nextRequestAt,
+			&status.ConsecutiveChallengeFailures,
+			&failureCode,
+			&status.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		status.NextRequestAt = nullableTime(nextRequestAt)
+		status.LastFailureCode = nullableString(failureCode)
+		statuses = append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return statuses, nil
 }
 
 func (s *Store) consumerStatuses(
