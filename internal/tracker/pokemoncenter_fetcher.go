@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -32,6 +33,23 @@ type pokemonCenterSession struct {
 	lastUsedAt      time.Time
 }
 
+type pokemonCenterRoundTripper func(*http.Request) (*http.Response, error)
+
+func (roundTrip pokemonCenterRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (body *cancelOnCloseBody) Close() error {
+	err := body.ReadCloser.Close()
+	body.cancel()
+	return err
+}
+
 // Fetch serializes all Pokemon Center requests, refreshes the cookie-backed
 // session for the selected client when needed, and retries once after a 401.
 func (f *PokemonCenterFetcher) Fetch(ctx context.Context, sku SKU, reservation *proxy.Proxy) (observation Observation, fetchErr error) {
@@ -49,35 +67,27 @@ func (f *PokemonCenterFetcher) Fetch(ctx context.Context, sku SKU, reservation *
 		return Observation{}, err
 	}
 	defer f.releaseTurn()
-	if err := f.waitForTurn(ctx); err != nil {
-		return Observation{}, err
-	}
-	if f.BeforeRequest != nil {
-		if err := f.BeforeRequest(ctx, sku); err != nil {
-			return Observation{}, err
-		}
-	}
-	f.markAttempt(sku.PollInterval)
+	client := f.pacedClient(reservation.HTTPClient, sku)
 	defer func() {
 		f.recordResult(fetchErr, sku.PollInterval)
 	}()
 
 	session := f.sessionFor(reservation.HTTPClient)
 	if session.expired(f.sessionTTL()) {
-		if err := pokemoncenter.AuthenticateCatalog(ctx, reservation.HTTPClient, f.UserAgent); err != nil {
+		if err := pokemoncenter.AuthenticateCatalog(ctx, client, f.UserAgent); err != nil {
 			return Observation{}, err
 		}
 		session.authenticatedAt = time.Now()
 	}
 
-	product, fetchErr := pokemoncenter.FetchProduct(ctx, reservation.HTTPClient, sku.ExternalID, f.UserAgent)
+	product, fetchErr := pokemoncenter.FetchProduct(ctx, client, sku.ExternalID, f.UserAgent)
 	if isUnauthorized(fetchErr) {
 		session.authenticatedAt = time.Time{}
-		if authErr := pokemoncenter.AuthenticateCatalog(ctx, reservation.HTTPClient, f.UserAgent); authErr != nil {
+		if authErr := pokemoncenter.AuthenticateCatalog(ctx, client, f.UserAgent); authErr != nil {
 			return Observation{}, authErr
 		}
 		session.authenticatedAt = time.Now()
-		product, fetchErr = pokemoncenter.FetchProduct(ctx, reservation.HTTPClient, sku.ExternalID, f.UserAgent)
+		product, fetchErr = pokemoncenter.FetchProduct(ctx, client, sku.ExternalID, f.UserAgent)
 	}
 	if fetchErr != nil {
 		return Observation{}, fetchErr
@@ -88,6 +98,53 @@ func (f *PokemonCenterFetcher) Fetch(ctx context.Context, sku SKU, reservation *
 		PriceUSD: product.PriceUSD,
 		Raw:      product.Raw,
 	}, nil
+}
+
+// pacedClient clones the retailer-neutral client instead of mutating it because
+// DirectPool shares the base client with Target. The clone keeps the cookie jar,
+// redirect policy, underlying connection pool, and post-gate operation timeout.
+func (f *PokemonCenterFetcher) pacedClient(base *http.Client, sku SKU) *http.Client {
+	client := *base
+	networkTimeout := base.Timeout
+	// The base client timeout starts before RoundTrip. Apply it inside the paced
+	// transport so retailer-gate waiting does not consume the network budget.
+	client.Timeout = 0
+	transport := base.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = pokemonCenterRoundTripper(func(request *http.Request) (*http.Response, error) {
+		if err := f.waitForTurn(request.Context()); err != nil {
+			return nil, err
+		}
+		var operationCtx context.Context
+		var cancel context.CancelFunc
+		if networkTimeout > 0 {
+			operationCtx, cancel = context.WithTimeout(request.Context(), networkTimeout)
+		} else {
+			operationCtx, cancel = context.WithCancel(request.Context())
+		}
+		pacedRequest := request.Clone(operationCtx)
+		if f.BeforeRequest != nil {
+			if err := f.BeforeRequest(pacedRequest.Context(), sku); err != nil {
+				cancel()
+				return nil, err
+			}
+		}
+		f.markAttempt(sku.PollInterval)
+		response, err := transport.RoundTrip(pacedRequest)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		if response.Body == nil {
+			cancel()
+			return response, nil
+		}
+		response.Body = &cancelOnCloseBody{ReadCloser: response.Body, cancel: cancel}
+		return response, nil
+	})
+	return &client
 }
 
 func (f *PokemonCenterFetcher) sessionFor(client *http.Client) *pokemonCenterSession {

@@ -167,6 +167,7 @@ func TestDomainValidationAcceptsEveryDeclaredEvent(t *testing.T) {
 		{"drop-detected", nil, map[string]any{"retailer": "target", "external_sku": nil, "url": "https://example.com/drop", "price_usd": nil, "source": "manual", "source_confidence": 1.0}},
 		{"stock-transition", nil, map[string]any{"retailer": "target", "external_sku": "sku", "from": "out_of_stock", "to": "in_stock", "price_usd": 24.99, "proxy_id": nil, "observation_id": 1}},
 		{"price-drop", nil, map[string]any{"retailer": "target", "external_sku": "sku", "from_price_usd": 29.99, "to_price_usd": 24.99, "observation_id": 1}},
+		{"price-available", nil, map[string]any{"retailer": "target", "external_sku": "sku", "price_usd": 24.99, "observation_id": 1}},
 		{"checkout-attempt-started", &key, map[string]any{"attempt_id": 1, "retailer": "target", "external_sku": "sku", "profile_id": 1, "proxy_id": 1, "dry_run": true}},
 		{"checkout-attempt-succeeded", &key, map[string]any{"attempt_id": 1, "order_id": 1, "retailer": "target", "external_sku": "sku", "qty": 1, "total_usd": 24.99, "payment_method": "gift_card"}},
 		{"checkout-attempt-failed", &key, map[string]any{"attempt_id": 1, "retailer": "target", "external_sku": "sku", "bucket_slug": "retailer_429", "classifier_version": "v1", "classifier_confidence": 1.0, "remediation_action": "rotate_proxy"}},
@@ -187,12 +188,12 @@ func TestDomainValidationAcceptsEveryDeclaredEvent(t *testing.T) {
 func TestDomainValidationAcceptsPokemonCenterUS(t *testing.T) {
 	key := "test-pokemoncenter-" + uuid.NewString()
 	env := testEnvelope(t, "stock-transition", "trace-pokemoncenter-"+uuid.NewString(), &key, map[string]any{
-		"retailer":      "pokemoncenter_us",
-		"external_sku":  "10-10377-109",
-		"from":          "out_of_stock",
-		"to":            "in_stock",
-		"price_usd":     26.94,
-		"proxy_id":      nil,
+		"retailer":       "pokemoncenter_us",
+		"external_sku":   "10-10377-109",
+		"from":           "out_of_stock",
+		"to":             "in_stock",
+		"price_usd":      26.94,
+		"proxy_id":       nil,
 		"observation_id": 1,
 	})
 	if err := validateCanonicalEnvelope(env); err != nil {
@@ -318,6 +319,32 @@ func TestDatabaseRejectsNullRequiredScalar(t *testing.T) {
 		VALUES ($1, $2::jsonb, $3, $4)
 	`, env.Type, string(raw), env.IdempotencyKey, env.TraceID); err == nil {
 		t.Fatal("database accepted JSON null for a required scalar")
+	}
+}
+
+func TestDatabaseRejectsMalformedPriceAvailableEnvelope(t *testing.T) {
+	db := openDB(t)
+	traceID := "trace-db-price-available-" + uuid.NewString()
+	env := testEnvelope(t, "price-available", traceID, nil, map[string]any{
+		"retailer":       "pokemoncenter_us",
+		"external_sku":   "PRICE-AVAILABLE-TEST",
+		"price_usd":      19.99,
+		"observation_id": 1,
+	})
+	var payload map[string]any
+	if err := json.Unmarshal(env.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	payload["event_id"] = "not-a-uuid"
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO event_log (type, payload_json, idempotency_key, trace_id)
+		VALUES ($1, $2::jsonb, $3, $4)
+	`, env.Type, string(raw), env.IdempotencyKey, env.TraceID); err == nil {
+		t.Fatal("database accepted malformed price-available event UUID")
 	}
 }
 

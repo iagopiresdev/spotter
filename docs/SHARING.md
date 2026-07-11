@@ -1,142 +1,130 @@
-# Sharing this repo
+# Sharing This Repository
 
-This repo is private today. This doc is the checklist for the day it becomes
-shareable — with a collaborator, an interviewer, or the public.
+Spotter is private. This checklist applies before sharing it with a collaborator, interviewer, or the public.
 
-## Before you share
-
-Every item below has to be green. In order.
-
-### 1. Author identity
-
-Every commit is authored under a **public-safe** name + email. Verify:
+## 1. Confirm Author Identity
 
 ```sh
 git log --format='%an <%ae>' | sort -u
+git config user.name
+git config user.email
 ```
 
-Only names/emails you're comfortable posting on a resume should appear. As of
-the first hygiene pass, history has already been rewritten with
-`git filter-repo --mailmap` to the GitHub-noreply identity. If any new commit
-lands with a different identity, rewrite before push.
+Every commit must use the operator's approved public-safe identity. Do not publish commits authored by a tool, host, or agent persona.
 
-Repo-local git config already pins the identity for future commits
-(`git config user.email` in this checkout returns the noreply address). Global
-git config is not relied on.
+## 2. Scan The Current Tree And History
 
-### 2. Leak scan (deep)
-
-Run the operator's canonical leak scanner against **every tracked file** and
-every **commit message**:
+Run the configured repository scanner and a general secret scanner:
 
 ```sh
 git ls-files | xargs bash "$SPOTTER_LEAK_SCANNER" --files
 git log --format='%B' | bash "$SPOTTER_LEAK_SCANNER" --stdin
+gitleaks dir . --redact --no-banner
+gitleaks git . --redact --no-banner
 ```
 
-Zero findings required. Any hit blocks sharing until fixed at the source (edit
-the file, then `git commit --amend` or `git filter-repo` as appropriate — never
-just delete the leak from HEAD).
+Zero findings are required. Fix a leak at its source and remove it from every affected historical commit before publishing.
 
-### 3. Vendored rules
+## 3. Keep Local Rules Local
 
-`code-standards.md` and `.leak-terms.json` MUST NOT be tracked. Both are
-gitignored and pulled in per-checkout via `scripts/install-rules.sh`. Verify:
+`code-standards.md` and `.leak-terms.json` are machine-local rule links and must remain untracked:
 
 ```sh
 git ls-files | grep -E '^(code-standards\.md|\.leak-terms\.json)$'
 ```
 
-Empty output required. If either shows up, `git rm --cached` it and re-commit.
+Expected output is empty.
 
-### 4. Rules source of truth
+Before a public release, provide a public-safe contributor standard that does not depend on the operator's private rules workspace.
 
-Anywhere the docs used to say "sync from the operator's canonical rules
-workspace", public-share readers must have a way to reproduce the setup without
-access to that workspace. Ship a small `code-standards.public.md` next to
-`install-rules.sh` that lets a new contributor bootstrap. Do this before public
-share, not before private share.
+## 4. Exclude Runtime Configuration
 
-### 5. Secrets scan
+Never share:
 
-Even though this repo is careful, run a general-purpose scanner:
+- `.env` or environment exports.
+- Telegram bot-token files or chat IDs.
+- Database connection strings.
+- Target request keys.
+- Retailer cookies, incident identifiers, or raw challenge responses.
+- Local actor labels, hostnames, absolute paths, or service configuration.
 
-```sh
-# choose one; whichever is on hand
-gitleaks detect --source . --no-git --redact
-trufflehog filesystem --directory=. --results=verified
-```
+`.env.example` may contain variable names and non-secret placeholders only.
 
-Zero findings.
+## 5. Audit Fixtures And Evidence
 
-### 6. History audit for accidental fixture data
-
-Any HTML/JSON fixtures captured from a retailer, Playwright traces, HAR files,
-DOM snapshots, or screenshots stored in the repo need a manual pass. These
-often carry:
-- retailer session cookies in headers
-- our profile's shipping address in HTML
-- our email in the account nav bar
-- payment last-4 in the review-order step
-
-Grep for the obvious ones:
+Every captured retailer fixture needs a manual redaction pass. Look for headers, cookies, authorization material, incident IDs, chat IDs, personal data, and unique local identifiers.
 
 ```sh
-git ls-files | xargs grep -lE 'set-cookie|authorization|x-.*-token|@gmail\.com|@outlook\.com|last4|masked_pan' 2>/dev/null
+git ls-files | xargs grep -lEi \
+  'set-cookie|authorization|x-.*-token|telegram|chat_id|incident.?id|@gmail\.com|@outlook\.com' \
+  2>/dev/null
 ```
 
-Anything that turns up gets redacted at the fixture and rebuilt.
+Review every result. Generated demo data must be visibly synthetic and must not claim real browser evasion, checkout, CAPTCHA solving, or order submission.
 
-### 7. Legal posture is current
+## 6. Exclude Operational Data
 
-`docs/legal-posture.md` is dated. If the last revision is older than the last
-retailer flip we adapted to, revise it before sharing. A stale posture doc
-reads worse than none.
+No rows from `sku_allowlist`, `observations`, `monitor_state`, `event_log`, `consumer_offsets`, `event_dead_letter`, or `audit_log` belong in Git.
 
-### 8. Case-study docs are public-safe
-
-`docs/anti-bot.md` case studies stay private by default. If we ever want to
-publish a subset:
-
-1. Manually rewrite (do not just delete). Remove any technique that would
-   embarrass the operator, retailer counsel, or a future employer to read.
-2. Second-opinion review — an LLM (Codex or equivalent) + a human colleague if
-   available.
-3. Rerun the leak scanner over the rewritten draft.
-4. Commit the rewrite to a separate `spotter-public-notes` repo, never to this
-   one.
-
-### 9. Order data + captured evidence
-
-No `orders`, `attempts`, `observations`, `captcha_attempts`, `profiles`,
-`proxies`, `event_log`, or `audit_log` rows are ever committed. These live in
-Postgres, not the repo. Verify no `.sql` dumps, `.jsonl` traces, or `.har`
-files are tracked:
+Verify that database dumps, traces, HAR files, logs, and alert payload captures are absent:
 
 ```sh
-git ls-files | grep -iE '\.(sql|jsonl|har|zip)$|dump|snapshot|trace'
+git ls-files | grep -iE '\.(sql|sql\.gz|dump|jsonl|har|trace|log|zip)$|snapshot'
 ```
 
-Empty output required.
+Expected output is empty, apart from reviewed migration files under `migrations/`.
 
-### 10. Third-party terms
+## 7. Re-Review Retailer Posture
 
-Before publishing a bot-focused portfolio project, re-read:
-- The target retailer's ToS (as of the day you share).
-- Playwright + Stagehand licenses.
-- Any proxy / captcha provider's terms about disclosing their name in
-  portfolio material.
+Before sharing:
 
-Adjust wording if any of them constrain how you describe the work.
+1. Re-read each retailer's terms and `robots.txt`.
+2. Confirm the documented interface, request floor, and official product URL still match code.
+3. Confirm challenge handling remains backoff plus manual retailer UI.
+4. Confirm no doc implies retailer approval.
 
-## Private-repo hygiene (already enforced)
+The legal posture and retailer records must be newer than the last material adapter change.
 
-Even while private, the following hooks catch mistakes early. Run
-`bash scripts/install-hooks.sh` after clone to install them.
+## 8. Verify Product Claims
 
-- `pre-commit` blocks staged content that trips the leak scanner.
-- `commit-msg` blocks commit messages that trip the leak scanner.
+Run:
 
-Both hooks call an external leak scanner at runtime (path in
-`$SPOTTER_LEAK_SCANNER`); they are not vendored, so contributors have to run
-`install-hooks.sh` locally with that env set.
+```sh
+make verify
+```
+
+Then compare README and roadmap claims with the repository. Public material may claim only:
+
+- Allowlisted Pokemon Center and Target monitoring.
+- Persisted health, observations, and durable events.
+- Audited SKU lifecycle.
+- Price-guarded stdout or Telegram alerts.
+- Operator-invoked official-link handoff to a normal visible browser.
+
+Public material must not claim automated login, cart, form fill, checkout, payment, CAPTCHA solving, queue bypass, stealth, proxy evasion, or order submission.
+
+## 9. Review Third-Party Services
+
+Re-check the sharing terms and privacy implications for:
+
+- Each monitored retailer.
+- Telegram Bot API use and screenshots.
+- Any hosting, database, or notification service added later.
+
+Remove third-party names or screenshots when the artifact does not need them.
+
+## 10. Independent Review
+
+Have an independent reviewer challenge every claim and inspect the final diff for secrets, personal data, stale architecture, and misleading capability statements.
+
+Run the leak scanners again after that review and before the publication commit.
+
+## Private Repository Hygiene
+
+Install the tracked hooks after clone:
+
+```sh
+bash scripts/install-hooks.sh
+```
+
+The pre-commit and commit-message hooks call the external scanner configured by `SPOTTER_LEAK_SCANNER`. Never bypass them.

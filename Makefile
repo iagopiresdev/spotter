@@ -2,12 +2,12 @@ SHELL := /bin/sh
 
 DEFAULT_DATABASE_URL := postgres:///spotter_dev?host=/tmp
 TRACKER_CMD ?= ./cmd/tracker
-EVENTBUS_RELAY_CMD ?= ./cmd/eventbus-relay
+ALERT_RELAY_CMD ?= ./cmd/alert-relay
 GO_BIN := $(shell go env GOPATH)/bin
 GOOSE ?= $(shell command -v goose 2>/dev/null || printf '%s/goose' "$(GO_BIN)")
 LOAD_ENV = if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
-.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev verify verify-live clean
+.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev alerts verify verify-live clean
 
 setup:
 	@if [ -f package.json ]; then npm install; else echo "no package.json; skipping npm install"; fi
@@ -56,8 +56,12 @@ codegen-events:
 dev:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
 	SPOTTER_TRACKER_CMD="$(TRACKER_CMD)" \
-	SPOTTER_EVENTBUS_RELAY_CMD="$(EVENTBUS_RELAY_CMD)" \
+	SPOTTER_ALERT_RELAY_CMD="$(ALERT_RELAY_CMD)" \
 	exec bash scripts/dev.sh
+
+alerts:
+	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
+	exec go run $(ALERT_RELAY_CMD)
 
 verify:
 	@go list ./... >/dev/null

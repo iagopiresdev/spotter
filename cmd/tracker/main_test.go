@@ -34,6 +34,35 @@ func TestBuildRetailerFetcherRequiresTargetKeyOnlyWhenTargetIsActive(t *testing.
 	}
 }
 
+func TestRetailerFetcherFactoryPreservesPokemonCenterStateAcrossReconciliation(t *testing.T) {
+	factory := newRetailerFetcherFactory(mapLookup(map[string]string{
+		"TARGET_REDSKY_KEY": "test-key",
+	}), nil)
+	initial := []tracker.SKU{{ID: 1, Retailer: "pokemoncenter_us", ExternalID: "699-85363"}}
+	if _, err := factory.build(initial); err != nil {
+		t.Fatalf("build initial router: %v", err)
+	}
+	pokemonCenter := factory.pokemonCenter
+	if _, ok := pokemonCenter.(*tracker.PokemonCenterFetcher); !ok {
+		t.Fatalf("Pokemon Center adapter = %T, want *tracker.PokemonCenterFetcher", pokemonCenter)
+	}
+
+	withoutPokemonCenter := []tracker.SKU{{ID: 2, Retailer: "target", ExternalID: "95120834"}}
+	if _, err := factory.build(withoutPokemonCenter); err != nil {
+		t.Fatalf("build Target-only router: %v", err)
+	}
+	withChangedAllowlist := []tracker.SKU{
+		initial[0],
+		{ID: 3, Retailer: "pokemoncenter_us", ExternalID: "710-08956"},
+	}
+	if _, err := factory.build(withChangedAllowlist); err != nil {
+		t.Fatalf("rebuild Pokemon Center router: %v", err)
+	}
+	if factory.pokemonCenter != pokemonCenter {
+		t.Fatal("Pokemon Center adapter was rebuilt during allowlist reconciliation")
+	}
+}
+
 func TestPollIntervalUsesRetailerDefaultsAndBoundsConfiguration(t *testing.T) {
 	for _, test := range []struct {
 		retailer string
@@ -52,9 +81,45 @@ func TestPollIntervalUsesRetailerDefaultsAndBoundsConfiguration(t *testing.T) {
 			t.Fatalf("pollInterval(%q, %q)=%s, want %s", test.retailer, test.hint, got, test.want)
 		}
 	}
-	for _, hint := range []string{"invalid", "1s"} {
+	for _, hint := range []string{"invalid", "1s", "29s"} {
 		if _, err := pollInterval("pokemoncenter_us", hint); err == nil {
 			t.Fatalf("pollInterval accepted %q", hint)
 		}
+	}
+	if got, err := pollInterval("target", "5s"); err != nil || got != 5*time.Second {
+		t.Fatalf("target 5s floor: got=%s err=%v", got, err)
+	}
+}
+
+func TestConfiguredSKUsKeepsPokemonCenterWhenTargetConfigurationIsMissing(t *testing.T) {
+	pokemonCenterSKU := tracker.SKU{ID: 1, Retailer: "pokemoncenter_us", ExternalID: "699-85363"}
+	targetSKU := tracker.SKU{ID: 2, Retailer: "target", ExternalID: "95120834"}
+	active, unavailable := configuredSKUs([]tracker.SKU{targetSKU, pokemonCenterSKU}, mapLookup(nil))
+	if len(active) != 1 || active[0].ID != pokemonCenterSKU.ID {
+		t.Fatalf("active SKUs = %+v", active)
+	}
+	if len(unavailable) != 1 || unavailable[0].ID != targetSKU.ID {
+		t.Fatalf("unavailable SKUs = %+v", unavailable)
+	}
+
+	active, unavailable = configuredSKUs(
+		[]tracker.SKU{targetSKU, pokemonCenterSKU},
+		mapLookup(map[string]string{"TARGET_REDSKY_KEY": "test-key"}),
+	)
+	if len(active) != 2 || len(unavailable) != 0 {
+		t.Fatalf("configured active=%+v unavailable=%+v", active, unavailable)
+	}
+}
+
+func TestSKUSignatureIsOrderIndependentAndIncludesPollInterval(t *testing.T) {
+	first := tracker.SKU{ID: 1, RetailerID: 10, Retailer: "pokemoncenter_us", ExternalID: "699-85363", PollInterval: 30 * time.Second}
+	second := tracker.SKU{ID: 2, RetailerID: 11, Retailer: "target", ExternalID: "95120834", PollInterval: 8 * time.Second}
+	if skuSignature([]tracker.SKU{first, second}) != skuSignature([]tracker.SKU{second, first}) {
+		t.Fatal("SKU signature changed with input order")
+	}
+	changed := first
+	changed.PollInterval = 45 * time.Second
+	if skuSignature([]tracker.SKU{first}) == skuSignature([]tracker.SKU{changed}) {
+		t.Fatal("SKU signature ignored poll interval")
 	}
 }

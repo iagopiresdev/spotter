@@ -1,57 +1,88 @@
-# Legal & Responsible-Use Posture
+# Legal And Responsible-Use Posture
 
-This document is required reading before contributing. It records the operator's boundaries for automation that retailers may detect, block, or reject.
+This document is required reading before contributing. It records the operator's boundaries for retailer monitoring, notifications, and manual product-page handoff.
 
-## What Spotter is and is not
+## Purpose
 
-Spotter is a **single-operator retail scalping bot** for acquiring scarce Pokemon products at MSRP. In this project, scalping means fast automated acquisition for the owner's personal collection and use, not resale. It uses only consumer accounts and payment methods owned by the project owner. It automates a workflow the operator would otherwise perform manually: watching a bounded set of product pages, opening the site when a product returns to stock, and completing checkout within configured quantity and price limits. It is not used for bot sales, managed purchasing, or commercial product-data collection.
+Spotter helps one operator watch a bounded set of Pokemon products for personal purchase at a configured maximum price. It records stock observations, reports monitor health, sends durable restock alerts, and presents an official retailer product link after safety checks pass.
 
-"Internal only" describes the bot's operation and source code: it is not exposed as a product or service. Separately prepared, redacted architecture notes may still be published without exposing operational techniques or personal data.
+Spotter is not offered as a service, does not buy products for third parties, and does not automate resale listings or commercial product-data collection.
 
-Spotter is **not**:
+## Implemented Boundary
 
-- A service offered to third parties. There is no multi-tenant surface.
-- A denial-of-service tool. Poll rate is bounded per retailer and adapts to server signal (see `retailers.rate_limit_hint` in Postgres).
-- A price-scraping data product. Observations exist to detect the operator-relevant transitions (in-stock, price change) and are retained for at most 30 days.
+Spotter may:
 
-## Rules of engagement (per-target)
+- Poll explicitly allowlisted public product or catalog interfaces at a bounded retailer-wide rate.
+- Persist normalized availability, observed price, monitor health, and redacted operational metadata.
+- Notify the operator about in-stock, preorder, and price-drop events.
+- Present an official retailer product URL when the latest monitor state is healthy, fresh, available, and at or below the configured price ceiling.
 
-Every retailer target has a written posture in `docs/retailers/<name>.md` covering:
+Spotter does not:
 
-1. **Terms-of-Service reading** as of a dated snapshot. Restrictions, account-ban risk, and cancellation risk are documented for operator awareness. They do not by themselves veto an internal personal-use implementation.
-2. **`robots.txt` review** for monitor and checkout paths. Disallowed paths are documented and traffic is minimized, but `robots.txt` is treated as crawler guidance rather than an authorization boundary.
-3. **Rate ceiling** configured per retailer, with bounded aggregate concurrency, `Retry-After` handling, and automatic stops on sustained error or ban signals.
-4. **Account ownership:** checkout uses only the operator's own accounts and payment methods. No account rental, no synthetic accounts, no shared credentials.
+- Sign in to a retailer account.
+- Open a retailer page without an operator action.
+- Add an item to a cart or reserve inventory.
+- Fill shipping, account, payment, or checkout forms.
+- Store payment cards, addresses, passwords, sessions, or CVVs.
+- Solve or outsource CAPTCHAs.
+- Bypass a queue, waiting room, rate limit, challenge page, or purchase limit.
+- Spoof browser fingerprints, rotate identities, or use proxy evasion to defeat retailer controls.
+- Submit an order or confirm a purchase.
 
-## What we will not do
+## Manual Retailer Handoff
 
-These are hard invariants, enforced at code level where possible and by review where not:
+An actionable alert or `spotter-cli handoff` result is only a pointer to the retailer's official product page. The operator chooses whether to click it or explicitly run `spotter-cli handoff --open`.
 
-- **No self-bot on Discord.** All Discord ingestion uses a bot account in servers that have opted into bot presence, or public JSON endpoints. User-account automation is off the table because it violates Discord ToS regardless of intent.
-- **No credential stuffing or unauthorized account access.** The profile store contains only accounts owned by the operator and demonstrably tied to the operator's identity.
-- **No purchase without allowlist.** A SKU must exist in `sku_allowlist` with `auto_checkout = true` before a checkout worker will submit. New allowlist entries require explicit operator approval (see AGENTS.md safeguards).
-- **No PII beyond the operator.** No third-party data enters the profile store, ever.
-- **No captcha-farm reselling.** Solvers are called for our own checkout attempts. We do not resell solves or expose the solver interface externally.
-- **No CVV persistence.** CVVs are entered by the operator per-attempt via a short-lived TTY prompt, streamed into the browser context, and never written to disk. Payment tokenization (Stripe Elements-style flows where the retailer supports it) is preferred.
+The `--open` flag launches only a validated HTTPS URL on a supported official retailer host through the operating system's normal visible-browser handler. It performs no page inspection or interaction.
 
-## Redaction contract
+After opening the link, every retailer interaction remains manual in the normal visible UI. This includes queue participation, CAPTCHA completion, login, cart changes, quantity selection, address entry, payment entry, checkout review, and order submission. Spotter does not inspect or control that browser session.
 
-Every future sink that can carry operator data must apply a redaction layer that strips account credentials, session cookies, CVVs, full PANs, TOTP seeds, proxy credentials, shipping-address street lines, and personal email addresses. The current repository contains the redaction rules schema but not runtime application or a complete payload test suite. Checkout cannot be considered ready until that gap is closed.
+If the retailer presents a challenge or queue to the monitor, automated traffic backs off and monitor health becomes degraded. The software does not search for alternate paths or attempt to continue through the challenge.
 
-## Planned LLM boundary
+## Per-Retailer Review
 
-When advisory classification is implemented, an LLM may be called for suggestions on `unclassified` failure signatures only and only after redaction. Its output may not modify state or trigger retry policy. Human promotion and the daily digest are also planned; neither workflow is implemented yet.
+Every supported retailer has a dated posture file under `docs/retailers/` that records:
 
-## When we disagree with a target
+1. The monitored interface and its intended data boundary.
+2. Terms and `robots.txt` review for operator awareness.
+3. Aggregate request floors, `Retry-After` handling, and challenge backoff.
+4. Official product-link construction.
+5. Conditions that force monitoring to fail closed.
 
-Retailer defenses may be handled only within the remaining hard boundaries: operator-owned accounts, no credential attacks, no purchase-limit bypass, no service degradation, and no third-party data. Terms conflicts are recorded as account and cancellation risk rather than described as retailer approval.
+Terms, access rules, and retailer behavior can change. A posture file records a dated engineering decision; it is not retailer approval.
 
-## Portfolio publication
+## Traffic Rules
 
-Public artifacts (resume-linked notes, conference-talk-shaped write-ups) are drawn from this repo only after:
+- Only enabled retailer and SKU pairs may produce requests.
+- Pokemon Center traffic is serialized behind a retailer-wide minimum interval.
+- Retailer responses can lengthen backoff but cannot shorten configured safety floors.
+- Unknown availability, malformed data, mismatched SKUs, HTML, incident payloads, and challenge responses never become in-stock or out-of-stock observations.
+- Missing optional Target configuration degrades Target only. It must not increase traffic or stop Pokemon Center monitoring.
+- A new retailer requires an explicit posture review and operator approval before code lands.
 
-1. **Manual redaction pass** by the operator.
-2. **Leak scanner** run against the redacted draft using the operator's leak-check tool.
-3. **Second-opinion review:** a colleague, an LLM (Codex or equivalent), or both, checking for anything the operator would not want a hiring manager, retailer counsel, or the operator's future employer to read.
+## Price And Quantity
 
-Sensitive adversarial techniques stay in the private repo. Public material covers architecture, engineering judgment, and failure-taxonomy learnings, not exploits.
+Every CLI-created SKU requires a positive maximum acceptable USD price. Spotter compares the latest observed price with that ceiling before presenting an actionable official link.
+
+When price is missing, the ceiling is missing, or observed price is above the ceiling, an alert may describe the event but omits the link and remains watch-only. Final price, tax, shipping, quantity, availability, and purchase-limit review remain the operator's responsibility in the retailer UI.
+
+## Data And Secrets
+
+The current monitor stores product identifiers, operator labels, stock status, price, timestamps, stable failure codes, trace IDs, event offsets, dead letters, and redacted audit records. It does not need retailer account credentials or payment data.
+
+Telegram delivery uses a bot token read from the private file named by `TELEGRAM_BOT_TOKEN_FILE`. The raw token must never appear in `.env`, argv, logs, alerts, tests, committed files, or shared evidence. Telegram requires it in the HTTPS Bot API request path, so the notifier constructs that URL only during send, disables redirects and custom transports, and does not retain a printable token-bearing endpoint. The destination chat ID is configuration, but should still be treated as private operator metadata.
+
+The intended observation-retention window is 30 days. Automated pruning is not yet part of the implemented runtime, so the operator must not claim that expiry is enforced until a tested retention job lands.
+
+## Audit And Publication
+
+SKU add, enable, and disable commands write redacted `audit_log` rows. Direct SQL mutation is reserved for recovery and migration work because it bypasses the normal operator audit path.
+
+Before sharing any artifact derived from this private repository:
+
+1. Remove local configuration, database exports, logs, alert destinations, and operational evidence.
+2. Run the repository leak scanner against the staged artifact.
+3. Perform a manual review for private identifiers and live retailer details.
+4. Obtain an independent second-opinion review.
+
+Public material may describe architecture, fail-closed parsing, durable events, and operator controls. It must not contain secrets, personal data, or techniques intended to defeat retailer controls.

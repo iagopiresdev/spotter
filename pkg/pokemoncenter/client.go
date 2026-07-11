@@ -208,6 +208,14 @@ func sanitizedTransportError(ctx context.Context, operation string, err error) e
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	type safeTransportError interface {
+		error
+		SafeTransportError() bool
+	}
+	var safeErr safeTransportError
+	if errors.As(err, &safeErr) && safeErr.SafeTransportError() {
+		return safeErr
+	}
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
 	}

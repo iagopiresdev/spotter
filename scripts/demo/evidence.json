@@ -1,8 +1,0 @@
-{
-  "retailer": "target",
-  "http_status": 403,
-  "error_message": "akamai bot detection challenge",
-  "playwright_step": "cart:submit",
-  "dom_snapshot_contains_captcha": true,
-  "captcha_provider": "akamai"
-}

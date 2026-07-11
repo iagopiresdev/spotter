@@ -1,36 +1,65 @@
 # Target US Posture
 
-Status reviewed: 2026-07-09
+Posture updated: 2026-07-11
 
-Project monitoring mode: enabled with bounded rates and operator configuration
+Monitoring mode: secondary, explicit SKU allowlist and operator configuration
 
-Operator checkout policy: enabled despite documented terms risk, not yet implemented
+Handoff mode: operator-invoked official product page in the normal visible browser
 
-Offline fixture and replay mode: enabled
+Offline fixture and replay tests: implemented
 
 ## Sources
 
-- [Target Terms & Conditions](https://www.target.com/c/terms-conditions/-/N-4sr7l), last updated 2026-04-15.
+- [Target Terms And Conditions](https://www.target.com/c/terms-conditions/-/N-4sr7l), last-updated date recorded as 2026-04-15 during the 2026-07-09 review.
 - [Target robots.txt](https://www.target.com/robots.txt), retrieved 2026-07-09.
 
 ## Findings
 
-Target's current terms treat crawler, robot, browser-automation, and data-extraction activity as use of the site. They restrict automated navigation to Target-provided search, ordinary public browsers, or an agent approved by both the user and Target. The terms separately prohibit unapproved buying agents, scraping and systematic product-data collection, and commercial exploitation of site access. Target also reserves the right to limit quantities and prohibit purchases by resellers.
+The reviewed Target terms treat crawler, robot, browser-automation, and data-extraction activity as use of the site. They restrict automated navigation and unapproved buying agents, and reserve the right to limit quantities and reseller purchases.
 
-The current `robots.txt` disallows checkout, `/co-`, cart, and account paths. Its product-page sitemaps do not override the broader terms.
+The reviewed `robots.txt` disallows checkout, cart, account, and related paths. Product-page sitemap entries do not override the broader terms.
 
-Spotter has no evidence that it is an approved Target Agentic Commerce Agent and has no written Target authorization for automated monitoring or checkout. The operator accepts the resulting account, cancellation, and contractual risk for this internal noncommercial project. This file must not be presented as evidence of Target approval.
+Spotter has no written Target authorization or evidence that it is an approved commerce agent. This posture records operator awareness and engineering boundaries. It must not be presented as Target approval.
 
-## Operational Boundaries
+## Monitored Interface
 
-- Use only operator-owned accounts, addresses, and payment methods.
-- Enforce Target's item quantity limits and Spotter's stricter per-drop caps.
-- Keep aggregate traffic bounded, honor `Retry-After`, and stop on sustained error or ban signals.
-- Never use concurrency intended to degrade Target availability or crowd out normal site operation.
-- Never claim Target approval or expose the bot as a service to third parties.
-- Keep live checkout behind the allowlist, spend ceilings, global kill switch, idempotency key, and explicit operator arming.
-- Store only the minimum product observations needed for transition detection and expire them within 30 days.
+Spotter uses the configured read-only Redsky product response for an enabled numeric TCIN. It sends no retailer account credentials and calls no cart, account, checkout, or order endpoint.
+
+Target monitoring is optional. Enabled Target SKUs require `TARGET_REDSKY_KEY`. When the key is missing, those SKUs are marked degraded with `retailer_configuration_missing`; Pokemon Center continues running.
+
+## Request Floor
+
+- Poll only enabled Target SKUs in `sku_allowlist`.
+- The current floor is eight seconds per enabled SKU.
+- Reject configured intervals below five seconds.
+- Honor `Retry-After` and exponential failure backoff up to 15 minutes per SKU.
+- Keep the Target allowlist deliberately small because a retailer-wide serialization gate is not yet implemented.
+- Do not use concurrency or retries intended to degrade Target availability or crowd out normal use.
+
+## Fail-Closed Rules
+
+- Require a numeric TCIN and exact payload parsing.
+- Preserve `preorder` and `unknown` rather than flattening new states.
+- Treat HTTP errors, missing availability, malformed JSON, and size-limit violations as failed polls.
+- Persist stable health codes and redacted trace IDs, not response bodies or request keys.
+- Never turn a defense response into an availability observation.
+
+## Official-Link Handoff
+
+The only handoff URL is the validated HTTPS form:
+
+```text
+https://www.target.com/p/-/A-<TCIN>
+```
+
+Spotter may print that URL or open it after the operator explicitly runs `spotter-cli handoff --open` and health, freshness, availability, and price-ceiling checks pass.
+
+Once the page opens, Spotter performs no browser interaction. The operator manually handles any queue, CAPTCHA, sign-in, cart, quantity, checkout, payment, and order-submission step. Spotter does not automate buying, bypass a challenge, evade a purchase limit, or use alternate paths around retailer controls.
+
+## Data Boundary
+
+Store only normalized observations and operational state needed for transition detection, health, alerts, and audit. The intended retention window is 30 days, but automated pruning is not implemented and must not be claimed as enforced.
 
 ## Reconsideration Trigger
 
-Re-review this posture if Target approves Spotter as an Agentic Commerce Agent, provides an official automation API, materially changes its terms, or changes the paths and controls used by the integration.
+Re-review this posture if Target provides an official inventory or commerce API, approves Spotter for an automation program, materially changes its terms or robots guidance, changes Redsky response contracts, changes official product URLs, or changes request controls.

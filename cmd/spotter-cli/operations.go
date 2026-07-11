@@ -1,0 +1,316 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	operatorstate "github.com/iagopiresdev/spotter/internal/operator"
+)
+
+var (
+	errStatusDegraded = errors.New("one or more monitors or consumers are degraded")
+	errHandoffBlocked = errors.New("handoff is not ready")
+)
+
+func runStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "emit JSON instead of a table")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("status does not accept positional arguments")
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, err := (&operatorstate.Store{DB: db}).Status(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if err := writeJSON(report); err != nil {
+			return err
+		}
+	} else {
+		printStatus(report)
+	}
+	if report.Status == "degraded" {
+		return errStatusDegraded
+	}
+	return nil
+}
+
+func runSKU(args []string) error {
+	if len(args) == 0 {
+		return errors.New("expected sku action: add, list, enable, or disable")
+	}
+	switch args[0] {
+	case "add":
+		return runSKUAdd(args[1:])
+	case "list":
+		return runSKUList(args[1:])
+	case "enable":
+		return runSKUEnabled(args[1:], true)
+	case "disable":
+		return runSKUEnabled(args[1:], false)
+	default:
+		return fmt.Errorf("unknown sku action %q", args[0])
+	}
+}
+
+func runSKUAdd(args []string) error {
+	fs := flag.NewFlagSet("sku add", flag.ContinueOnError)
+	retailer := fs.String("retailer", "", "retailer slug")
+	externalSKU := fs.String("sku", "", "retailer SKU")
+	label := fs.String("label", "", "operator label")
+	maxPrice := fs.Float64("max-price", 0, "maximum acceptable USD price")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("sku add does not accept positional arguments")
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	record, err := (&operatorstate.Store{DB: db, Actor: os.Getenv("SPOTTER_ACTOR")}).AddSKU(ctx, operatorstate.AddSKUInput{
+		Retailer:        *retailer,
+		ExternalSKU:     *externalSKU,
+		Label:           *label,
+		PriceCeilingUSD: *maxPrice,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(record)
+	}
+	fmt.Printf("enabled %s %s (%s), maximum $%.2f\n", record.Retailer, record.ExternalSKU, record.Label, *record.PriceCeilingUSD)
+	fmt.Println("the running tracker will discover this SKU within five seconds")
+	return nil
+}
+
+func runSKUList(args []string) error {
+	fs := flag.NewFlagSet("sku list", flag.ContinueOnError)
+	retailer := fs.String("retailer", "", "optional retailer filter")
+	asJSON := fs.Bool("json", false, "emit JSON instead of a table")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("sku list does not accept positional arguments")
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	records, err := (&operatorstate.Store{DB: db}).ListSKUs(ctx, *retailer)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(records)
+	}
+	printSKUs(records)
+	return nil
+}
+
+func runSKUEnabled(args []string, enabled bool) error {
+	action := "disable"
+	if enabled {
+		action = "enable"
+	}
+	fs := flag.NewFlagSet("sku "+action, flag.ContinueOnError)
+	retailer := fs.String("retailer", "", "retailer slug")
+	externalSKU := fs.String("sku", "", "retailer SKU")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("sku %s does not accept positional arguments", action)
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	record, err := (&operatorstate.Store{DB: db, Actor: os.Getenv("SPOTTER_ACTOR")}).SetSKUEnabled(ctx, *retailer, *externalSKU, enabled)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(record)
+	}
+	fmt.Printf("%sd %s %s (%s)\n", action, record.Retailer, record.ExternalSKU, record.Label)
+	if enabled {
+		fmt.Println("the running tracker will resume this SKU within five seconds")
+	}
+	return nil
+}
+
+func runHandoff(args []string) error {
+	fs := flag.NewFlagSet("handoff", flag.ContinueOnError)
+	retailer := fs.String("retailer", "", "retailer slug")
+	externalSKU := fs.String("sku", "", "retailer SKU")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	openBrowser := fs.Bool("open", false, "open a ready handoff in the visible browser")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("handoff does not accept positional arguments")
+	}
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	handoff, err := (&operatorstate.Store{DB: db}).BuildHandoff(ctx, *retailer, *externalSKU)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if err := writeJSON(handoff); err != nil {
+			return err
+		}
+	} else {
+		printHandoff(handoff)
+	}
+	if !handoff.Ready {
+		return fmt.Errorf("%w: %s", errHandoffBlocked, handoff.Reason)
+	}
+	if *openBrowser {
+		openCtx, openCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer openCancel()
+		if err := openOfficialProductURL(openCtx, handoff.ProductURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeJSON(value any) error {
+	return writeJSONTo(os.Stdout, value)
+}
+
+func writeJSONTo(writer io.Writer, value any) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(value)
+}
+
+func printStatus(report operatorstate.StatusReport) {
+	fmt.Printf("spotter status=%s enabled=%d degraded=%d stale=%d event_head=%d\n",
+		report.Status,
+		report.EnabledSKUs,
+		report.DegradedSKUs,
+		report.StaleSKUs,
+		report.EventHeadID,
+	)
+	printSKUs(report.SKUs)
+	if len(report.Consumers) == 0 {
+		fmt.Println("consumers: none")
+		return
+	}
+	fmt.Printf("\n%-32s %-9s %8s %8s %8s %s\n", "consumer", "health", "offset", "lag", "failures", "dead_letters")
+	for _, consumer := range report.Consumers {
+		fmt.Printf("%-32s %-9s %8d %8d %8d %d\n",
+			consumer.Name,
+			consumerHealth(consumer),
+			consumer.LastEventID,
+			consumer.EventLag,
+			consumer.FailureCount,
+			consumer.DeadLetters,
+		)
+	}
+}
+
+func consumerHealth(consumer operatorstate.ConsumerStatus) string {
+	switch {
+	case consumer.Missing:
+		return "missing"
+	case consumer.Stale:
+		return "stale"
+	case consumer.FailureCount > 0 || consumer.RecentDeadLetter:
+		return "degraded"
+	default:
+		return "healthy"
+	}
+}
+
+func printSKUs(records []operatorstate.SKURecord) {
+	if len(records) == 0 {
+		fmt.Println("skus: none")
+		return
+	}
+	fmt.Printf("%-18s %-20s %-8s %-10s %-14s %-10s %s\n", "retailer", "sku", "enabled", "health", "status", "price", "label")
+	for _, record := range records {
+		fmt.Printf("%-18s %-20s %-8t %-10s %-14s %-10s %s\n",
+			record.Retailer,
+			record.ExternalSKU,
+			record.Enabled,
+			record.Health,
+			optionalString(record.LastStatus),
+			optionalPrice(record.LastPriceUSD),
+			record.Label,
+		)
+	}
+}
+
+func printHandoff(handoff operatorstate.Handoff) {
+	fmt.Printf("%s %s (%s)\n", handoff.Retailer, handoff.ExternalSKU, handoff.Label)
+	fmt.Printf("status=%s price=%s ceiling=%s ready=%t reason=%s\n",
+		optionalString(handoff.Status),
+		optionalPrice(handoff.ObservedPrice),
+		optionalPrice(handoff.PriceCeilingUSD),
+		handoff.Ready,
+		handoff.Reason,
+	)
+	if handoff.Ready {
+		fmt.Println(handoff.ProductURL)
+	}
+}
+
+func optionalString(value *string) string {
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return "-"
+	}
+	return *value
+}
+
+func optionalPrice(value *float64) string {
+	if value == nil {
+		return "-"
+	}
+	return fmt.Sprintf("$%.2f", *value)
+}

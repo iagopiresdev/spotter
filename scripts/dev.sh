@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build and supervise Spotter's local tracker and diagnostic relay.
+# Build and supervise Spotter's local tracker and alert relay.
 
 set -euo pipefail
 
 SHUTDOWN_TIMEOUT_S="${SHUTDOWN_TIMEOUT_S:-5}"
 TRACKER_CMD="${SPOTTER_TRACKER_CMD:-./cmd/tracker}"
-RELAY_CMD="${SPOTTER_EVENTBUS_RELAY_CMD:-./cmd/eventbus-relay}"
+RELAY_CMD="${SPOTTER_ALERT_RELAY_CMD:-${SPOTTER_EVENTBUS_RELAY_CMD:-./cmd/alert-relay}}"
 BUILD_DIR=""
 TRACKER_PID=""
 RELAY_PID=""
@@ -51,7 +51,7 @@ cleanup() {
   trap '' INT TERM
   set +e
   stop_process "$TRACKER_PID" "tracker"
-  stop_process "$RELAY_PID" "eventbus relay"
+  stop_process "$RELAY_PID" "alert relay"
   # A signal can run this trap after a child is spawned but before $! is saved.
   # Bash registers that child as a job first, so reap any still-running job that
   # was not reached through the named PID variables above.
@@ -90,9 +90,9 @@ command -v go >/dev/null 2>&1 || {
 umask 077
 BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spotter-dev.XXXXXX")"
 TRACKER_BIN="$BUILD_DIR/tracker"
-RELAY_BIN="$BUILD_DIR/eventbus-relay"
+RELAY_BIN="$BUILD_DIR/alert-relay"
 
-log "building tracker and eventbus relay"
+log "building tracker and alert relay"
 go build -o "$TRACKER_BIN" "$TRACKER_CMD"
 go build -o "$RELAY_BIN" "$RELAY_CMD"
 
@@ -106,7 +106,7 @@ if [[ -n "${SPOTTER_DEV_PID_FILE:-}" ]]; then
   printf 'supervisor=%s\nrelay=%s\ntracker=%s\n' \
     "$$" "$RELAY_PID" "$TRACKER_PID" >"$SPOTTER_DEV_PID_FILE"
 fi
-log "started eventbus relay pid=$RELAY_PID and tracker pid=$TRACKER_PID"
+log "started alert relay pid=$RELAY_PID and tracker pid=$TRACKER_PID"
 
 while kill -0 "$RELAY_PID" 2>/dev/null && kill -0 "$TRACKER_PID" 2>/dev/null; do
   sleep 0.2
@@ -118,13 +118,13 @@ if ! kill -0 "$RELAY_PID" 2>/dev/null; then
   else
     peer_status=$?
   fi
-  log "eventbus relay exited with status $peer_status; stopping tracker"
+  log "alert relay exited with status $peer_status; stopping tracker"
 else
   if wait "$TRACKER_PID"; then
     peer_status=0
   else
     peer_status=$?
   fi
-  log "tracker exited with status $peer_status; stopping eventbus relay"
+  log "tracker exited with status $peer_status; stopping alert relay"
 fi
 exit "$peer_status"

@@ -47,6 +47,10 @@ var domainFieldKindsByType = map[string]map[string]jsonKind{
 		"retailer": jsonString, "external_sku": jsonString, "from_price_usd": jsonNumber,
 		"to_price_usd": jsonNumber, "observation_id": jsonNumber,
 	},
+	"price-available": {
+		"retailer": jsonString, "external_sku": jsonString, "price_usd": jsonNumber,
+		"observation_id": jsonNumber,
+	},
 	"checkout-attempt-started": {
 		"attempt_id": jsonNumber, "retailer": jsonString, "external_sku": jsonString,
 		"profile_id": jsonNumber, "proxy_id": jsonNumber, "dry_run": jsonBoolean,
@@ -154,6 +158,17 @@ func validateDomainEvent(eventType string, raw []byte, fields map[string]json.Ra
 		}
 		if event.ExternalSku == "" || event.FromPriceUsd < 0 || event.ToPriceUsd < 0 || event.ObservationId <= 0 {
 			return errors.New("eventbus.Publish: price-drop has invalid SKU, price, or observation_id")
+		}
+	case "price-available":
+		var event events.Event_PriceAvailable
+		if err := decodeDomainEvent(raw, &event); err != nil {
+			return err
+		}
+		if err := validateRetailer(event.Retailer); err != nil {
+			return err
+		}
+		if event.ExternalSku == "" || event.PriceUsd < 0 || event.ObservationId <= 0 {
+			return errors.New("eventbus.Publish: price-available has invalid SKU, price, or observation_id")
 		}
 	case "checkout-attempt-started":
 		var event events.Event_CheckoutAttemptStarted

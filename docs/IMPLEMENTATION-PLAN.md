@@ -1,236 +1,163 @@
-# Spotter — Implementation Plan (v2)
+# Spotter Monitoring Roadmap
 
-**Purpose.** Build a focused, defensible portfolio project that demonstrates every must-have and green-flag for the target role: failure-taxonomy triage, form-fill accuracy across a fragmented site, adversarial web navigation (proxies + geo-gating), captcha engineering, Node/TS + Python + Postgres + Playwright/Stagehand, plus green-flag Go for high-throughput tracking and Bright Data adapter presence.
+## Mission
 
-**v1 → v2 changes** (in response to a Codex architectural review):
+Build a reliable, single-operator Pokemon product monitor that answers four questions quickly:
 
-- **Historical v2 scope cut to one retailer: Target US.** This was superseded by the 2026-07-10 monitoring update below; checkout remains unimplemented.
-- **Legal/ToS posture added** as a first-class doc (`docs/legal-posture.md`) and referenced from every relevant AGENTS.md invariant.
-- **Discord self-bot dropped.** Bot-account or public JSON only.
-- **Failure taxonomy gets an evidence model** — every attempt captures Playwright trace URI, HAR URI, DOM snapshot URI, proxy history, classifier version, classifier confidence, remediation outcome. Not just a bucket enum.
-- **LLM classification is advisory-only + redacted.** Unclassified stays unclassified until a human promotes.
-- **Anti-bot expanded beyond JA3** — HTTP/2 fingerprinting, header order, browser-fingerprint consistency, Akamai + Shape sensor renewal, ASN reputation, subnet burn tracking.
-- **Event bus upgraded to outbox + consumer offsets + idempotency + dead-letter.** `LISTEN/NOTIFY` is a wake signal; the durable log is the contract.
-- **PCI/PII posture explicit.** CVV non-persistence, tokenization preferred, key rotation, DB role separation, audit log.
-- **Money controls added.** Order idempotency key, per-drop budget, price ceiling at submit, cart-reservation expiry, global kill-switch, first-live-per-retailer human approval.
-- **Runtime is Node.js + tsx** (not Bun) because the target role names Node/TS explicitly.
-- **Bright Data → adapter-only** ($10 trial credit for smoke testing). **Webshare** is the funded provider (~$5/mo).
-- **Ship criteria rewritten** to measure the claim, not the presence of the code.
+1. Is the monitor itself healthy?
+2. Is an explicitly selected product available?
+3. Is the observed price within the operator's configured ceiling?
+4. What official retailer page should the operator open manually?
 
-**Baseline we pull from.** `~/projects/hoard` — Bun/TS + Playwright, 223/223 tests green. We port the mature Target Redsky parser, event schemas, encrypted profile-store crypto, and Twitter syndication poller. We replace SQLite → Postgres, Bun → Node, and Bun's per-monitor loop → a Go goroutine mesh.
+Pokemon Center US is the primary integration. Target US is secondary and must fail independently.
 
-**Timeline.** Milestone-driven, not day-driven. Each milestone has an explicit ship-criterion; the plan moves forward only when the criterion is met.
+## Product Boundary
 
-**2026-07-10 scope update.** Pokemon Center US is now the primary monitoring target and Target US is secondary. Checkout remains unimplemented. The monitor uses Pokemon Center's public catalog session, fails closed on storefront challenges, and does not implement queue or challenge bypasses.
+Spotter monitors, persists health, alerts, and presents official links. It does not control retailer UI or complete purchases.
 
----
+The roadmap excludes:
 
-## Milestone 0 — Foundations
+- Automated login, cart actions, form filling, checkout, payment, or order submission.
+- CAPTCHA solving or outsourcing.
+- Queue, waiting-room, rate-limit, or purchase-limit bypass.
+- Browser stealth, fingerprint spoofing, identity rotation, or proxy evasion.
+- Account or payment profile storage.
+- Resale listing automation or a multi-user service.
 
-**Goal.** Everything compiles, migrates, and the event bus round-trips end-to-end. No retailer traffic yet.
+CAPTCHAs, queues, login, cart changes, checkout, and payment remain manual operator actions in the retailer's normal visible interface.
 
-- [ ] `git init` + private repo scaffolded (this doc lands in commit 1).
-- [ ] Vendored `code-standards.md` + `.leak-terms.json` synced from the operator's canonical rules workspace.
-- [ ] Registered in the operator's cross-repo project manifest as `visibility: private`.
-- [ ] `go.mod` + `package.json` (Node.js ≥ 22 + tsx) + `pyproject.toml` (uv) skeletons.
-- [ ] `Makefile` with `setup`, `dev`, `verify`, `migrate`, `sqlc`, `codegen-events`, `sync-rules`.
-- [ ] Postgres schema v1 (see § *Data model* below). Migrations via goose.
-- [ ] sqlc config + first generated `store` package.
-- [ ] Zod schemas in `ts/events/` are canonical. `pkg/events/` Go structs generated from them via `scripts/codegen-events.ts`.
-- [ ] Event-bus module (Go + TS) — durable outbox pattern (write to `event_log` in the same tx as state changes; a poller relays new rows to `LISTEN/NOTIFY` subscribers; consumers track offsets in `consumer_offsets` and mark rows processed via idempotency key).
-- [ ] `docs/legal-posture.md` committed and referenced from `AGENTS.md`.
-- [ ] Redaction test suite skeleton (`tests/redaction/`).
-- [ ] Canary: `event-bus.ts` publishes from TS → Go subscriber logs it → Go publishes back → TS logs it, with idempotent replay tested.
+## Current Capability
 
-**Ship-criterion.** `make verify` green. `make dev` boots the tracker + event bridge. The event-bus canary round-trips a fake `drop-detected` through Postgres in <100ms locally, replays cleanly on a forced consumer restart, and dead-letters an intentionally poisoned event to `event_dead_letter` within one retry cycle.
+| Area | State | Contract |
+| --- | --- | --- |
+| Postgres foundation | Implemented | Goose migrations, transactional events, durable offsets, retries, and dead letters |
+| Pokemon Center US | Implemented | Exact-SKU public catalog parsing, shared pacing, `Retry-After`, challenge backoff, and official product URLs |
+| Target US | Implemented | Read-only Redsky parsing and official product URLs; missing Target configuration degrades Target only |
+| Monitor state | Implemented | Last attempt, last success, stable failure code, consecutive failures, next poll, trace ID, and freshness |
+| Dynamic allowlist | Implemented | Running tracker reconciles SKU add, enable, and disable changes within five seconds |
+| Operator CLI | Implemented | Health status, audited SKU lifecycle, stable JSON, and guarded official-link handoff |
+| Alert relay | Implemented | Durable stdout or Telegram notifications with price-gated links |
+| Retailer interaction | Manual | Operator opens the official link and handles all retailer UI steps |
 
----
+The deterministic failure-classifier package and earlier checkout-shaped database tables remain in the repository as experimental foundation. They are not wired into an executable purchase path and are not part of the current product claim.
 
-## Milestone 1 — Go tracker mesh (Pokemon Center-first, retailer-agnostic core)
+## Current Release Slice
 
-**Goal.** Replace Hoard's per-monitor Bun poller with a single Go tracker that runs *N* goroutines across `SKU × endpoint × proxy` and writes observations + transitions to Postgres.
+The current release is complete only when all of the following remain true:
 
-- [ ] Maintain strict Pokemon Center public-catalog and Target Redsky parsers with offline fixtures.
-- [ ] `internal/tracker/scheduler.go` — priority-aware ticker per SKU with jitter, per-retailer rate ceilings from `retailers.rate_limit_hint`.
-- [ ] `internal/proxy/pool.go` — Webshare ISP driver (funded) + Bright Data driver (trial). Per-retailer sticky-session TTL, health scoring, automatic rotation on 403/418/429, ban-rate telemetry to Postgres.
-- [ ] `internal/store/observations.go` — every poll writes an `observations` row; state transitions emit an `event_log` row plus a `NOTIFY`.
-- [ ] Standard HTTP transports with cookie isolation, response caps, challenge detection, and fail-closed parsing.
-- [ ] Structured, redacted, correlated logs (`slog` with `trace_id` propagation).
-- [ ] Prometheus endpoint (`:9090`): per-retailer success rate, proxy pool health, poll latency histogram, ban rate per proxy zone.
-- [ ] Canaries: `POKEMONCENTER_US_SKU=<sku> go run ./scripts/canaries/tracker-pokemoncenter-us` and `go run ./scripts/canaries/tracker-target`.
+- [x] `monitor_state` persists success and failure state per SKU.
+- [x] Poll failures use stable redacted codes rather than raw response bodies.
+- [x] Backoff schedule survives scheduler restarts.
+- [x] Allowlist changes reconcile without restarting the tracker.
+- [x] Missing `TARGET_REDSKY_KEY` marks only Target SKUs degraded.
+- [x] `spotter-cli status` reports SKU freshness, failures, consumer lag, and dead letters.
+- [x] Status requires a `spotter.alert-relay.v1` heartbeat newer than one minute whenever a SKU is enabled.
+- [x] `spotter-cli sku add|list|enable|disable` uses retailer-scoped identity and audited transactions.
+- [x] `sku add` requires a positive maximum acceptable price and leaves purchase automation disabled.
+- [x] `spotter-cli handoff` blocks disabled, pending, degraded, stale, unavailable, unknown-price, and above-ceiling states.
+- [x] `spotter-cli handoff` prints only an official retailer URL; explicit `--open` launches that validated URL in the normal visible browser without page interaction.
+- [x] `spotter.alert-relay.v1` consumes through a distinct durable offset.
+- [x] Actionable alerts use the latest monitor-certified available observation and include a link only when the SKU remains enabled, health is fresh, and current price is within the ceiling.
+- [x] Current available state becomes a linkless watch alert for disabled, degraded, stale, missing-price, missing-ceiling, or above-ceiling conditions; events superseded by unavailable state are dropped.
+- [x] Telegram reads its token from a bounded private file, not an environment value or command argument.
+- [x] Offline tests cover status, SKU lifecycle, handoff guards, alert enrichment, notifier failures, retries, and replay behavior.
+- [x] `make verify` passes without contacting a retailer or Telegram.
 
-**Green-flag hit.** Go for concurrent, bounded tracking. Retailer adapters share a durable observation and event pipeline while preserving separate sessions and pacing.
+## Operator Commands
 
-**Ship-criterion.** Both adapters pass strict offline fixtures, synthetic stock transitions arrive at the diagnostic consumer, and live canaries either return a valid observation or a typed challenge failure without recording false stock. Per-SKU pacing comes from the retailer rate hint and backs off to 15 minutes after repeated failures.
+| Command | Purpose |
+| --- | --- |
+| `spotter-cli status [--json]` | Inspect monitor freshness, durable consumer lag, and dead letters |
+| `spotter-cli sku add` | Add or update one retailer-scoped SKU with label and maximum price |
+| `spotter-cli sku list [--retailer] [--json]` | List allowlist and latest persisted monitor state |
+| `spotter-cli sku enable` | Resume one exact retailer and SKU identity |
+| `spotter-cli sku disable` | Stop one exact retailer and SKU identity without deleting history |
+| `spotter-cli handoff` | Validate health, freshness, availability, and price before printing an official link |
+| `spotter-cli digest` | Inspect the experimental failure-attempt taxonomy when such rows exist |
+| `spotter-cli classify` | Reproduce a deterministic evidence classification from stdin without changing state |
 
----
+Human output supports direct use. JSON is the stable automation contract. Degraded status and blocked handoff return nonzero exit codes.
 
-## Milestone 2 — Failure taxonomy + retry engine
+## Data Model
 
-**Goal.** The role's "Triage & Classification" responsibility, with an evidence model that a real triage engineer would recognize.
+| Table | Current role |
+| --- | --- |
+| `retailers` | Retailer slug, region, pacing hint, and posture reference |
+| `sku_allowlist` | Exact monitored products, enabled state, label, and price ceiling |
+| `observations` | Append-only successful normalized observations |
+| `monitor_state` | Current per-SKU health and retry schedule |
+| `event_log` | Canonical typed event stream |
+| `consumer_offsets` | Per-consumer durable position and failure state |
+| `event_dead_letter` | Poison events that exceeded delivery retries |
+| `audit_log` | Redacted operator mutation history |
 
-- [ ] `failure_buckets` table with seeded buckets: `retailer_403`, `retailer_418`, `retailer_429`, `retailer_5xx`, `captcha_wall_akamai`, `captcha_wall_shape`, `stock_flip_lost_race`, `profile_velocity_hit`, `payment_declined`, `payment_gift_card_zero_balance`, `shipping_address_rejected`, `account_flagged`, `session_expired`, `playwright_timeout`, `parser_regression`, `dom_hydration_race`, `iframe_load_failed`, `otp_gate`, `three_ds_challenge`, `network_partition`, `proxy_ban_subnet`, `unclassified`.
-- [ ] `attempts` table carries the **evidence model**: `playwright_trace_uri`, `har_uri`, `dom_snapshot_uri`, `screenshot_uri`, `proxy_history_json`, `captcha_call_ids[]`, `classifier_version`, `classifier_confidence`, `bucket_id`, `remediation_action`, `remediation_outcome`, `trace_id`.
-- [ ] `retry_policies` table: `(failure_bucket_id, backoff_strategy, max_attempts, jitter_ms, escalation_action, cooldown_after_escalation_s)`. Escalations: `rotate_proxy`, `rotate_profile`, `switch_provider_zone`, `disable_sku_temp`, `page_operator`.
-- [ ] `internal/triage/classifier.go` — deterministic rule table first (regex + status-code + error-shape match). LLM fallback is **advisory-only**, redacted, writes to `classifier_suggestions` for human promotion via `spotter-cli triage promote <suggestion_id>`.
-- [ ] Classifier fixture harness: every seeded bucket has ≥2 fixtures. Held-out eval set for **precision + recall per bucket**, published as `docs/failure-taxonomy.md` and re-measured each ship.
-- [ ] `internal/triage/retry.go` — reads policy, computes next attempt, emits `retry-scheduled`.
-- [ ] `spotter-cli digest --since 24h` — failure histogram + unclassified-signature clustering + precision/recall recap.
+Historical experimental tables are not evidence that their associated runtime exists. Any future schema cleanup must preserve operational history and use a separately reviewed migration.
 
-**Must-have hit.** "Monitor and manage daily failure buckets; build out a robust failure taxonomy and implement sophisticated, automated retry logic."
+## Next Priorities
 
-**Ship-criterion.** Held-out eval set of ≥100 real failure signatures, per-bucket precision ≥ 0.9, per-bucket recall ≥ 0.8. `unclassified` cluster ≤ 10% of daily attempts and shrinking week-over-week for two consecutive weeks. Digest reproducibly renders on demand.
+### 1. Unattended Local Runtime
 
----
+- Add an operator-reviewed launchd service definition for tracker and alert relay.
+- Add process-level heartbeat and restart visibility without duplicating per-SKU state.
+- Document install, start, stop, upgrade, rollback, and log inspection.
+- Verify abrupt process termination and machine reboot recovery.
 
-## Milestone 3 — Target checkout worker (TS + Playwright + Stagehand)
+Ship criterion: after a forced process kill and reboot simulation, monitoring resumes, durable alert offsets continue, any at-least-once duplicate retains the same event ID, and `status` reports the recovery.
 
-**Goal.** One retailer, end-to-end, with the form-fill and captcha depth the role asks for.
+### 2. Retention And Recovery
 
-- [ ] `ts/checkout/runtime.ts` — consumes `stock-transition` on Postgres LISTEN, filters against `sku_allowlist`, dispatches to the Target worker.
-- [ ] `ts/checkout/target/` — Playwright + `playwright-extra` + stealth. Persistent storage state per profile. Canvas / WebGL / fonts / timezone fingerprint pinned per profile (`profiles.fingerprint_json`). Account-eligibility gate (≥21d, ≥3 browse, ≥1 prior purchase) enforced in DB, not code.
-- [ ] **Stagehand** on the Target address + payment flow (structured form-fill against Target's hydration-heavy PDP + cart). Vanilla Playwright everywhere it does not add value.
-- [ ] Form-fill accuracy layer (`ts/checkout/formfill/`) that handles: iframes (payment fields), shadow DOM, hydration races (settle detection), address normalization (USPS-style), synthetic `input`/`change`/`blur` event dispatch, per-field confidence score, post-submit server validation parsing.
-- [ ] Captcha layer: 2Captcha + CapMonster drivers behind `ts/checkout/captcha/solver.ts`. Every solve → `captcha_attempts` row (retailer, solver, kind, cost_usd, latency_ms, outcome). Kill-switch: <5% success/24h on a retailer → retailer auto-disables + pages operator.
-- [ ] **Vision-model captcha fallback** (Python): `py/vision/captcha_classify.py` for cheap image-select captchas; called via subprocess; result feeds the solver interface as a driver.
-- [ ] Money controls (each a schema-level enforcement or DB check):
-  - `orders.idempotency_key` unique.
-  - `sku_allowlist.max_qty_per_drop` respected at cart step.
-  - `limits.max_order_total_usd` blocks submit.
-  - `sku_allowlist.price_ceiling_usd` re-verified at submit against live cart total.
-  - Cart-reservation expiry timer aborts the attempt if breached.
-  - Global kill-switch table row (`system_state.checkout_enabled`).
-  - First live attempt per retailer requires a human `spotter-cli checkout arm --retailer target` within the last 10 minutes.
-- [ ] PCI/PII controls: CVV entry via per-attempt TTY prompt (never persisted), payment tokenization used where Target's flow supports it, DB role `spotter_checkout` sees only masked payment columns via view.
-- [ ] Dry-run canary + one live end-to-end order under observation.
+- Add a tested 30-day observation-retention command.
+- Preserve the latest observation referenced by current monitor state.
+- Add backup and restore procedures for allowlist, audit records, monitor health, and consumer offsets.
+- Report retention failures through status rather than relying on terminal output.
 
-**Must-haves hit.** Browser automation (Playwright + Stagehand). Captcha engineering (commercial solvers + vision fallback). Form-fill/data-injection accuracy across a fragmented target. Adversarial navigation (fingerprint pinning).
+Ship criterion: a disposable database can be backed up, pruned, restored, and verified without losing current SKU identity or replay correctness.
 
-**Ship-criterion.** Dry-run canary green. One live successful order under observation. Over a two-week trailing window, first-attempt success rate ≥ 40% on real Target drops, with every failure classified to a real bucket (no `unclassified` on live drops). Captcha kill-switch verified end-to-end (forced solver-failure loop → retailer auto-disables in < 5 min).
+### 3. Alert Operations
 
----
+- Add a controlled Telegram canary for a dedicated operator-owned test chat.
+- Add delivery-health summary and last successful notification time to `status`.
+- Add configurable quiet presentation without suppressing durable event capture.
+- Add bounded reminder policy for long-lived actionable stock without notification storms.
 
-## Milestone 4 — Signals
+Ship criterion: one controlled Telegram message succeeds, a forced failure retries and dead-letters with a stable code, and no secret appears in logs or evidence.
 
-**Goal.** Sub-2s drop-to-event latency without violating ToS.
+### 4. Retailer Adapter Hardening
 
-- [ ] Port Hoard's Twitter syndication poller to `ts/signals/twitter/`. Same event contract, Postgres bus.
-- [ ] **Discord ingester** using a **bot account** in bot-permitted servers only (PokeDeals public bot channel, AlertBots public). No self-bot. Public JSON endpoints where a bot is not allowed.
-- [ ] Reddit `r/PokemonTCGDeals` via public JSON API + non-default UA.
-- [ ] Prompt-injection sanitization on **all** scraped text.
-- [ ] Signal-source scoring: `sources` table tracks per-source latency + true-positive rate + false-positive rate. Poor sources auto-throttle.
+- Maintain strict redacted fixtures for every accepted response shape.
+- Record contract-review dates and reconsideration triggers in each retailer posture file.
+- Improve typed distinction between network, challenge, parser, and configuration failures.
+- Keep aggregate request floors independent of SKU count.
 
-**Ship-criterion.** Median signal-to-tracker-confirmation latency ≤ 3s over 24h, with Discord as the fastest source ≥ 70% of the time it wins. Zero self-bot code paths committed.
+Ship criterion: each live canary returns either a valid observation or a typed fail-closed error, with no false stock transition recorded.
 
----
+### 5. Additional Retailers
 
-## Milestone 5 — Adversarial hardening + geo
+Add a retailer only when the operator explicitly requests it and all of these exist first:
 
-**Goal.** The "adversarial web navigation" bullet, past JA3.
+- A reviewed `docs/retailers/<slug>.md` posture.
+- A stable official product URL function.
+- Strict parser fixtures and fail-closed unknown-state handling.
+- Retailer-wide pacing and `Retry-After` behavior.
+- A read-only explicit canary.
+- Status, alert, and handoff coverage.
 
-- [ ] **HTTP/2 fingerprint parity** (SETTINGS frame values + pseudo-header order + WINDOW_UPDATE cadence) matching Chrome M-current.
-- [ ] **JA3 + JA4 diversity metrics** per retailer.
-- [ ] **Header order + casing** rotation matching real Chrome dumps (captured via `mitmproxy` snapshots).
-- [ ] **Browser fingerprint consistency check** — canvas + WebGL + fonts + timezone + language + Accept-* header set pinned per profile; runtime assertion at attempt start rejects a drifted profile.
-- [ ] **Akamai + Shape** sensor renewal: capture sensor payload timing + entropy patterns; renew on session expiry rather than on cold-start where possible.
-- [ ] **ASN + subnet burn tracking**: `proxy_burn_events` table, ASN retirement policy, per-zone bans triggering provider zone rotation.
-- [ ] **Provider failover** — Webshare → Bright Data zone escalation when Webshare ban-rate crosses a threshold.
-- [ ] **Session-stall diagnosis harness**: `spotter-cli diagnose <session_id>` replays the last N events + Playwright trace + proxy history + captcha calls; emits a bucket recommendation for classifier review.
-- [ ] **`docs/anti-bot.md`** — Target-focused case-study log; updated every time Target flips a defense. Includes wins **and** walk-aways.
+Retailer expansion does not change the manual acquisition boundary.
 
-**Green-flag hit.** Bright Data (adapter + smoke tested). Geo-gating workarounds. Sneaker-bot patterns beyond JA3.
+## Validation
 
-**Ship-criterion.** Target reachable from both the operator's origin host and the DO NYC VPS at ≥ 95% read-only-poll success over 24h. `docs/anti-bot.md` shows at least one flip-and-adapt cycle documented within 48h of the flip.
+The single validation entrypoint is:
 
----
+```sh
+make verify
+```
 
-## Milestone 6 — Operator surfaces + observability
+It must remain retailer-offline and Telegram-offline. Live retailer and notification checks are separate, explicit, operator-approved canaries.
 
-- [ ] Telegram alerts: drop detected, checkout attempt started, checkout succeeded (with order idempotency key), checkout failed with bucket + trace_id link, retailer auto-disabled, daily digest.
-- [ ] `spotter-cli` subcommands: `status`, `digest`, `diagnose`, `sku add|list|allow`, `profile list`, `retailer disable|enable`, `replay <attempt_id>`, `triage promote <suggestion_id>`, `checkout arm --retailer <r>`.
-- [ ] Grafana (LAN-only) reading Prometheus: per-retailer success, proxy pool health, captcha cost, failure-bucket histogram, precision/recall trend.
-- [ ] **`trace_id` propagation** across Go tracker → event bus → TS checkout → Python vision. Single Postgres `logs` view unified across services.
-- [ ] SLOs table: `slo_definitions(id, name, target_pct, window)`. Alert routing (Telegram) when SLO breach measured.
-- [ ] Redaction verification test suite covers every payload flowing into logs, metrics, event bus.
+Every implementation slice should answer:
 
-**Ship-criterion.** Every domain event surfaces in one of Telegram / `spotter-cli status` / Grafana within 5s. A single `trace_id` retrieves a complete Go+TS+Python timeline in one CLI call.
-
----
-
-## Milestone 7 — Portfolio polish
-
-- [ ] `docs/architecture.md` — the diagram + explanation.
-- [ ] `docs/failure-taxonomy.md` — real production examples, precision/recall table, an "unclassified → promoted" case walk-through.
-- [ ] `docs/anti-bot.md` — three write-ups minimum: one Target technique we cracked, one where the defense flipped and we adapted, one where we walked away because posture did not permit the technique.
-- [ ] Clean commit history via the operator's `git-safe-commit.sh` throughout (no `--no-verify`).
-- [ ] Optional public sibling repo: a manually redacted subset of architecture + failure-taxonomy write-ups, leak-scanner clean, human-reviewed.
-
----
-
-## Data model (Milestone 0 seed)
-
-| Table | Purpose | Key columns |
-|---|---|---|
-| `retailers` | Static retailer metadata | `id`, `slug`, `rate_limit_hint`, `region`, `posture_ref` (points at `docs/retailers/<slug>.md` snapshot hash) |
-| `sku_allowlist` | Which SKUs are trackable/checkoutable | `id`, `retailer_id`, `external_sku`, `label`, `enabled`, `auto_checkout`, `max_qty_per_drop`, `price_ceiling_usd`, `regions[]` |
-| `observations` | Every poll result (append-only) | `id`, `sku_id`, `proxy_id`, `status`, `price_usd`, `raw_hash`, `ts` |
-| `event_log` | Durable event stream (outbox pattern) | `id`, `type`, `payload_json`, `idempotency_key`, `trace_id`, `created_at`, `processed_by[]` |
-| `consumer_offsets` | Per-consumer resume point | `consumer_name`, `last_event_id`, `updated_at` |
-| `event_dead_letter` | Poison events | `id`, `event_id`, `reason`, `attempts`, `first_seen`, `last_seen` |
-| `attempts` | Every checkout attempt with evidence | `id`, `sku_id`, `profile_id`, `proxy_id`, `outcome`, `bucket_id`, `classifier_version`, `classifier_confidence`, `playwright_trace_uri`, `har_uri`, `dom_snapshot_uri`, `screenshot_uri`, `proxy_history_json`, `captcha_call_ids[]`, `remediation_action`, `remediation_outcome`, `trace_id` |
-| `failure_buckets` | Enumerated failure classes | `id`, `slug`, `description`, `evidence_required_json` |
-| `classifier_suggestions` | LLM-proposed classifications awaiting human promotion | `id`, `attempt_id`, `proposed_bucket_id`, `confidence`, `rationale_redacted`, `promoted_at`, `promoted_by` |
-| `retry_policies` | Backoff/max-attempts/escalation per bucket | `bucket_id`, `backoff_strategy`, `max_attempts`, `jitter_ms`, `escalation_action`, `cooldown_after_escalation_s` |
-| `profiles` | Encrypted account/payment/shipping | column-level AES-256-GCM; master pass in Keychain |
-| `proxies` | Per-IP metadata | `id`, `provider`, `zone`, `endpoint`, `credentials_ref`, `asn`, `country`, `sticky_ttl_s`, `health_score`, `ban_events` |
-| `proxy_burn_events` | Ban/health negative events | `proxy_id`, `retailer_id`, `event`, `ts` |
-| `captcha_attempts` | Every solver call | `id`, `retailer_id`, `solver`, `kind`, `cost_usd`, `latency_ms`, `outcome`, `attempt_id` |
-| `orders` | Successful checkouts | `id`, `attempt_id`, `retailer_id`, `sku_id`, `qty`, `total_usd`, `idempotency_key` (unique), `payment_method`, `masked_pan_last4`, `ts` |
-| `sources` | Signal source scoring | `id`, `name`, `median_latency_ms`, `true_positive_rate`, `false_positive_rate`, `last_signal_at` |
-| `system_state` | Global control switches | `key`, `value_json`, `updated_at`, `updated_by` |
-| `slo_definitions` | SLO targets | `id`, `name`, `target_pct`, `window`, `alert_channel` |
-| `audit_log` | Sensitive-action audit | `id`, `actor`, `action`, `subject_type`, `subject_id`, `ts`, `redacted_payload_json` |
-| `logs` | Unified cross-service log view | `service`, `level`, `trace_id`, `msg_redacted`, `ts` |
-
-## Cross-cutting rules (enforced from commit 1)
-
-- **Postgres is the seam for cross-language contracts and durable events.** Within one language, direct calls are fine.
-- **Event schema in Zod, generated to Go.** Zod is canonical.
-- **No `git commit --no-verify`.** Always the operator's `git-safe-commit.sh` wrapper.
-- **Vendored `code-standards.md` + `.leak-terms.json` synced from the operator's canonical rules workspace.** `make sync-rules` verifies drift.
-- **Every retailer has a canary before it has a checkout worker.**
-- **Dry-run default until first successful live order under observation.**
-- **Every failed attempt has a bucket** — `unclassified` is a real bucket and pages daily until reclassified.
-- **Retry policy is data, not code.**
-- **Every log/metric/event payload passes the redaction contract.** Verified in tests.
-
-## Cross-repo boundary compliance
-
-- Repo registered in the operator's cross-repo manifest as `visibility: private`.
-- `~/.local-rules/spotter/.leak-terms.json` gets the tier-2 sidecar wordlist.
-- The operator's leak scanner runs `--staged` on every commit via git hook.
-- Any operator-facing prose (README, docs/) uses "the operator" and "an operator" rather than internal identities.
-- Internal workspace/assistant names are never referenced in-tree — enforced by the scanner.
-
-## Deferred / explicit non-goals
-
-- Not building a UI. All operator surfaces are CLI + Telegram.
-- Not building reseller listing automation.
-- Checkout remains unimplemented. Selecting and approving a first checkout retailer is a separate milestone from monitoring.
-- Not building our own captcha model — commercial solvers + narrow vision-model fallback only.
-- Not bypassing Pokemon Center's virtual queue or storefront challenges.
-- Not writing any code path that relies on Discord self-bot behaviour.
-
-## Costs
-
-| Item | When | Cost |
-|---|---|---|
-| Webshare free tier | Milestone 0-1 dev | $0 |
-| Webshare ISP (10 US IPs) | Milestone 1+ | ~$5/mo |
-| Bright Data trial credit | Milestone 5 smoke test | $10 one-time |
-| 2Captcha + CapMonster | Milestone 3 | $20 each = $40 one-time |
-| DigitalOcean NYC droplet ($5) | Milestone 5 | $5/mo |
-| Retailer gift cards (Target) | After dry-run canary green | $25 |
-| Discord signals | Milestone 4 | $0 (public bot channels only) |
-
-**Total upfront:** ~$55. **Total ongoing:** ~$10/mo.
+1. What state is persisted?
+2. What stable event or failure code is emitted?
+3. What does `spotter-cli status` show afterward?
+4. Can a notification failure be retried without duplicating the canonical event?
+5. Can the operator act manually without Spotter controlling retailer UI?
