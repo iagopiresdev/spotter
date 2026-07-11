@@ -4,7 +4,7 @@
 
 Spotter watches explicitly allowlisted products, records normalized stock observations in Postgres, and emits durable events only when a meaningful state or price transition occurs. Pokemon Center US is the primary retailer integration; Target US remains available as a secondary monitor.
 
-![spotter-cli demo: classify one Akamai captcha wall from evidence, then render the 24h failure taxonomy digest](docs/assets/readme/spotter-demo.gif)
+![spotter attempt lifecycle: an evidence bundle walks the classifier's authority ladder, matches captcha_wall_akamai, engages the rotate_proxy retry policy, and the next attempt lands green](docs/assets/readme/spotter-demo.gif)
 
 > [!IMPORTANT]
 > Spotter currently monitors inventory only. It has no cart, checkout, account, payment, captcha-solving, or order-submission implementation.
