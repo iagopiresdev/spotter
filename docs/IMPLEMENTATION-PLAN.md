@@ -31,10 +31,11 @@ CAPTCHAs, queues, login, cart changes, checkout, and payment remain manual opera
 | Area | State | Contract |
 | --- | --- | --- |
 | Postgres foundation | Implemented | Goose migrations, transactional events, durable offsets, retries, and dead letters |
-| Pokemon Center US | Implemented | Exact-SKU public catalog parsing, shared pacing, `Retry-After`, challenge backoff, and official product URLs |
+| Pokemon Center US | Implemented | Exact-SKU public catalog parsing, restart-safe shared pacing, `Retry-After`, challenge backoff, and official product URLs |
 | Target US | Implemented | Read-only Redsky parsing and official product URLs; missing Target configuration degrades Target only |
 | Monitor state | Implemented | Last attempt, last success, stable failure code, consecutive failures, next poll, trace ID, and freshness |
 | Dynamic allowlist | Implemented | Running tracker reconciles SKU add, enable, and disable changes within five seconds |
+| Process ownership | Implemented | PostgreSQL session locks enforce one tracker and one instance of each durable consumer |
 | Operator CLI | Implemented | Health status, audited SKU lifecycle, stable JSON, and guarded official-link handoff |
 | Alert relay | Implemented | Durable stdout or Telegram notifications with price-gated links |
 | Retailer interaction | Manual | Operator opens the official link and handles all retailer UI steps |
@@ -62,6 +63,9 @@ The current release is complete only when all of the following remain true:
 - [x] Telegram reads its token from a bounded private file, not an environment value or command argument.
 - [x] Offline tests cover status, SKU lifecycle, handoff guards, alert enrichment, notifier failures, retries, and replay behavior.
 - [x] `make verify` passes without contacting a retailer or Telegram.
+- [x] Retailer request deadlines and challenge failures survive tracker restarts and overlapping process starts.
+- [x] A second tracker exits with a stable failure code while the current owner remains healthy.
+- [x] `spotter-cli status` exposes persisted retailer request deadlines and challenge state.
 
 ## Operator Commands
 
@@ -86,6 +90,7 @@ Human output supports direct use. JSON is the stable automation contract. Degrad
 | `sku_allowlist` | Exact monitored products, enabled state, label, and price ceiling |
 | `observations` | Append-only successful normalized observations |
 | `monitor_state` | Current per-SKU health and retry schedule |
+| `retailer_request_state` | Retailer-wide request deadline, challenge failure count, and stable failure code |
 | `event_log` | Canonical typed event stream |
 | `consumer_offsets` | Per-consumer durable position and failure state |
 | `event_dead_letter` | Poison events that exceeded delivery retries |
