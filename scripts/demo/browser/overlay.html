@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Spotter · attempt lifecycle</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --panel-2: #1c2129;
+        --border: #2b3140;
+        --text: #d1d5db;
+        --muted: #7f8794;
+        --accent: #58a6ff;
+        --good: #3fb950;
+        --bad: #f85149;
+        --warn: #d29922;
+        --violet: #a074f9;
+        color-scheme: dark;
+        font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+      }
+      html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-size: 13px; }
+      .app { display: grid; grid-template-columns: 1.35fr 1fr; height: 100vh; }
+      .browser-pane, .console-pane { padding: 12px; overflow: hidden; }
+      .browser-pane { border-right: 1px solid var(--border); background: #0a0d13; display: flex; flex-direction: column; }
+      .browser-frame {
+        flex: 1;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: white;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .browser-chrome {
+        background: #1f232b;
+        padding: 8px 12px;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .traffic-lights { display: flex; gap: 6px; }
+      .light { width: 12px; height: 12px; border-radius: 50%; }
+      .light.r { background: #ff5f57; }
+      .light.y { background: #febc2e; }
+      .light.g { background: #28c840; }
+      .url-bar {
+        flex: 1;
+        background: #0d1117;
+        border: 1px solid var(--border);
+        padding: 4px 10px;
+        border-radius: 4px;
+        color: var(--text);
+        font-family: inherit;
+        font-size: 11px;
+      }
+      .browser-body { flex: 1; overflow: auto; background: white; }
+      .browser-body iframe { width: 100%; height: 100%; border: 0; }
+
+      .console-pane { display: flex; flex-direction: column; gap: 10px; }
+      .console-header {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 8px;
+      }
+      .console-title { font-weight: 700; color: white; font-size: 14px; }
+      .console-sub { color: var(--muted); font-size: 11px; }
+
+      .panel {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--panel);
+        padding: 10px 12px;
+      }
+      .panel h3 {
+        margin: 0 0 6px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }
+      .panel.hit { border-color: var(--good); box-shadow: 0 0 0 1px var(--good) inset; }
+      .panel.miss { border-color: var(--bad); }
+      .panel.warn { border-color: var(--warn); }
+      .panel.dim { opacity: 0.35; }
+      .row { display: flex; justify-content: space-between; gap: 10px; margin: 2px 0; }
+      .k { color: var(--muted); }
+      .v { color: var(--text); }
+      .v.good { color: var(--good); }
+      .v.bad { color: var(--bad); }
+      .v.warn { color: var(--warn); }
+      .v.accent { color: var(--accent); }
+      .v.violet { color: var(--violet); }
+
+      .ladder { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+      .ladder-row {
+        display: grid;
+        grid-template-columns: 18px 130px 1fr auto;
+        gap: 8px;
+        padding: 3px 6px;
+        border-radius: 3px;
+        align-items: center;
+      }
+      .ladder-row .marker { color: var(--muted); }
+      .ladder-row.pending .name { color: var(--muted); }
+      .ladder-row.active .marker { color: var(--warn); }
+      .ladder-row.active { background: rgba(210, 153, 34, 0.09); }
+      .ladder-row.miss .marker { color: var(--muted); }
+      .ladder-row.miss .name { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(127, 135, 148, 0.4); }
+      .ladder-row.hit .marker { color: var(--good); }
+      .ladder-row.hit .name { color: var(--good); font-weight: 600; }
+      .ladder-row .desc { color: var(--muted); font-size: 11px; }
+      .ladder-row .verdict { color: var(--good); font-size: 11px; font-weight: 600; opacity: 0; transition: opacity 200ms ease; }
+      .ladder-row.hit .verdict { opacity: 1; }
+
+      .proxy-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+      .proxy-table th, .proxy-table td { text-align: left; padding: 3px 8px; }
+      .proxy-table th { color: var(--muted); font-weight: 500; text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em; }
+      .proxy-table tr.banned td { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(248, 81, 73, 0.5); }
+      .proxy-table tr.selected td { color: var(--good); }
+      .proxy-table td.state { text-align: right; font-size: 11px; }
+
+      .log {
+        font-family: inherit;
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--muted);
+        max-height: 100px;
+        overflow: auto;
+      }
+      .log .line { display: block; }
+      .log .ts { color: var(--muted); margin-right: 6px; }
+      .log .tag { color: var(--accent); margin-right: 6px; }
+      .log .tag.retry { color: var(--warn); }
+      .log .tag.evt { color: var(--violet); }
+
+      .fade-in { opacity: 0; transition: opacity 220ms ease; }
+      .fade-in.on { opacity: 1; }
+
+      .caption {
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(13, 17, 23, 0.94);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 18px;
+        font-size: 13px;
+        color: white;
+        opacity: 0;
+        transition: opacity 240ms ease;
+        max-width: 80%;
+        text-align: center;
+        z-index: 1000;
+        backdrop-filter: blur(10px);
+      }
+      .caption.on { opacity: 1; }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="browser-pane">
+        <div class="browser-frame">
+          <div class="browser-chrome">
+            <div class="traffic-lights">
+              <span class="light r"></span>
+              <span class="light y"></span>
+              <span class="light g"></span>
+            </div>
+            <input class="url-bar" id="url-bar" value="http://127.0.0.1:4712/p/pokemon-tcg-ascended-heroes-booster-bundle" readonly />
+            <span id="net-status" class="v muted">●</span>
+          </div>
+          <div class="browser-body">
+            <iframe id="page" src="about:blank" title="target-fixture"></iframe>
+          </div>
+        </div>
+      </div>
+
+      <div class="console-pane">
+        <div class="console-header">
+          <div class="console-title">spotter · attempt lifecycle</div>
+          <div class="console-sub">classifier v1.1.0 · deterministic authority ladder</div>
+        </div>
+
+        <div class="panel" id="evidence-panel">
+          <h3>Evidence bundle · attempt #4712</h3>
+          <div id="evidence-rows">
+            <div class="row"><span class="k">retailer</span><span class="v" id="ev-retailer">-</span></div>
+            <div class="row"><span class="k">http_status</span><span class="v" id="ev-status">-</span></div>
+            <div class="row"><span class="k">playwright_step</span><span class="v" id="ev-step">-</span></div>
+            <div class="row"><span class="k">dom_snapshot_contains_captcha</span><span class="v" id="ev-dom">-</span></div>
+            <div class="row"><span class="k">captcha_provider</span><span class="v" id="ev-cap">-</span></div>
+            <div class="row"><span class="k">akamai_reference</span><span class="v" id="ev-ref">-</span></div>
+          </div>
+        </div>
+
+        <div class="panel" id="ladder-panel">
+          <h3>Authority ladder</h3>
+          <div class="ladder" id="ladder"></div>
+        </div>
+
+        <div class="panel dim" id="verdict-panel">
+          <h3>Verdict</h3>
+          <div class="row"><span class="k">bucket</span><span class="v good" id="verdict-bucket">-</span></div>
+          <div class="row"><span class="k">confidence</span><span class="v good" id="verdict-conf">-</span></div>
+          <div class="row"><span class="k">matched_rule</span><span class="v" id="verdict-rule">-</span></div>
+          <div class="row"><span class="k">rationale</span><span class="v" id="verdict-why">-</span></div>
+        </div>
+
+        <div class="panel dim" id="retry-panel">
+          <h3>Retry policy · captcha_wall_akamai</h3>
+          <div class="row"><span class="k">backoff_strategy</span><span class="v" id="policy-backoff">-</span></div>
+          <div class="row"><span class="k">max_attempts</span><span class="v" id="policy-max">-</span></div>
+          <div class="row"><span class="k">escalation_action</span><span class="v warn" id="policy-esc">-</span></div>
+          <div class="row"><span class="k">cooldown_after</span><span class="v" id="policy-cool">-</span></div>
+        </div>
+
+        <div class="panel dim" id="proxy-panel">
+          <h3>Proxy pool · webshare_isp/us-residential</h3>
+          <table class="proxy-table">
+            <thead>
+              <tr><th>proxy</th><th>zone</th><th>ban_rate</th><th class="state">state</th></tr>
+            </thead>
+            <tbody id="proxy-body"></tbody>
+          </table>
+        </div>
+
+        <div class="panel dim" id="outbox-panel">
+          <h3>Outbox event · stock-transition</h3>
+          <div class="row"><span class="k">retailer</span><span class="v accent" id="event-retailer">-</span></div>
+          <div class="row"><span class="k">sku</span><span class="v" id="event-sku">-</span></div>
+          <div class="row"><span class="k">transition</span><span class="v good" id="event-transition">-</span></div>
+          <div class="row"><span class="k">idempotency_key</span><span class="v violet" id="event-idem">-</span></div>
+        </div>
+
+        <div class="panel">
+          <h3>Log</h3>
+          <div class="log" id="log"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="caption" id="caption"></div>
+
+    <script type="module" src="/__overlay/overlay.js"></script>
+  </body>
+</html>

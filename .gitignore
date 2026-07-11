@@ -83,3 +83,4 @@ playwright/.auth/
 # leak the operator's home directory into git history)
 /code-standards.md
 /.leak-terms.json
+docs/assets/readme/spotter-demo.webm

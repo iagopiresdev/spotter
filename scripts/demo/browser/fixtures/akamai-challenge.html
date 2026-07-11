@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Access Denied</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #f6f7f9;
+        color: #1a1a1a;
+        margin: 0;
+        padding: 0;
+      }
+      .shell {
+        max-width: 640px;
+        margin: 12vh auto 0;
+        padding: 32px;
+        background: #ffffff;
+        border-radius: 8px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.06);
+      }
+      h1 {
+        font-size: 22px;
+        margin-top: 0;
+      }
+      code {
+        background: #f0f2f5;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 13px;
+      }
+      .ref {
+        color: #6a6a6a;
+        margin-top: 24px;
+        font-size: 12px;
+      }
+    </style>
+    <script type="text/javascript">
+      // Akamai sensor loader shape — this string is the DOM signal the
+      // classifier's captcha_wall_akamai rule looks for.
+      (function () {
+        window._abck = "18.abc123.1728504712";
+        window.bmak = { sensor_data: "" };
+        var s = document.createElement("script");
+        s.src = "/akamai/challenge/sensor.js?_abck=" + window._abck;
+        s.async = true;
+        document.head.appendChild(s);
+      })();
+    </script>
+  </head>
+  <body>
+    <div class="shell">
+      <h1>Access Denied</h1>
+      <p>
+        Your request has been blocked by our anti-bot defense.
+        This is <code>captcha_wall_akamai</code>: an Akamai Bot Manager
+        challenge issued before the origin ever saw your request.
+      </p>
+      <p>
+        Reference: <code id="ref">Akamai · 18.abc123.1728504712</code>
+      </p>
+      <p class="ref">
+        (This is a spotter demo fixture. No real Akamai infrastructure
+        was contacted to produce this page.)
+      </p>
+    </div>
+  </body>
+</html>

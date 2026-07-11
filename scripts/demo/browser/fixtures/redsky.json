@@ -1,0 +1,22 @@
+{
+  "data": {
+    "product": {
+      "tcin": "89012345",
+      "item": {
+        "product_description": {
+          "title": "Pokemon TCG · Ascended Heroes Booster Bundle"
+        }
+      },
+      "price": {
+        "current_retail": 26.99,
+        "currency_code": "USD"
+      },
+      "fulfillment": {
+        "sold_out": false,
+        "shipping_options": {
+          "availability_status": "IN_STOCK"
+        }
+      }
+    }
+  }
+}
