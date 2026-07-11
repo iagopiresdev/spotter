@@ -267,4 +267,4 @@ Canaries are read-only and operator-invoked. A typed Pokemon Center challenge fa
 
 The intended observation-retention window is 30 days, but automated pruning is not implemented. Monitor database growth manually and do not claim enforced expiry until a tested retention command lands.
 
-There is no installed service manager or documented automated restore yet. Keep database backups and treat unattended restart plus retention as open roadmap work.
+The [production setup guide](./production-setup.md) documents manual logical backup, validation, and restore drills plus provider recovery. Automated logical backups, automated restore drills, and a local service manager are not implemented, so keep those items and retention automation on the roadmap.

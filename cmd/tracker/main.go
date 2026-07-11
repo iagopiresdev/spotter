@@ -25,37 +25,67 @@ import (
 const defaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
 		log.Error("tracker startup failed", "failure_code", "database_url_missing")
-		os.Exit(1)
+		return 1
 	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		log.Error("tracker startup failed", "failure_code", "database_configuration_invalid")
-		os.Exit(1)
+		return 1
 	}
 	defer db.Close()
 	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer pingCancel()
-	if err := db.PingContext(pingCtx); err != nil {
+	err = db.PingContext(pingCtx)
+	pingCancel()
+	if err != nil {
 		log.Error("tracker startup failed", "failure_code", "database_unavailable")
-		os.Exit(1)
+		return 1
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	acquireCtx, acquireCancel := context.WithTimeout(ctx, 10*time.Second)
+	ownership, err := acquireTrackerOwnership(acquireCtx, db)
+	acquireCancel()
+	if err != nil {
+		failureCode := "tracker_ownership_unavailable"
+		if errors.Is(err, errTrackerAlreadyRunning) {
+			failureCode = "tracker_already_running"
+		}
+		log.Error("tracker startup failed", "failure_code", failureCode)
+		return 1
+	}
 
 	pool := proxy.NewDirectPool(10 * time.Second)
 	defer pool.Close()
-	if err := runTracker(ctx, db, pool, os.Getenv, log); err != nil && !errors.Is(err, context.Canceled) {
+	runErr := runWithTrackerOwnership(ctx, ownership, func(runCtx context.Context) error {
+		return runTracker(runCtx, db, pool, os.Getenv, log)
+	})
+	exitCode := 0
+	if errors.Is(runErr, errTrackerOwnershipLost) {
+		log.Error("tracker runtime stopped", "failure_code", "tracker_ownership_lost")
+		exitCode = 1
+	} else if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		log.Error("tracker runtime stopped", "failure_code", "tracker_runtime_failed")
-		os.Exit(1)
+		exitCode = 1
 	}
-	log.Info("tracker stopped")
+	if err := ownership.Release(); err != nil {
+		log.Error("tracker shutdown failed", "failure_code", "tracker_ownership_release_failed")
+		exitCode = 1
+	}
+	if exitCode == 0 {
+		log.Info("tracker stopped")
+	}
+	return exitCode
 }
 
 func loadTrackedSKUs(ctx context.Context, db *sql.DB) ([]tracker.SKU, error) {
@@ -114,6 +144,7 @@ func (f *retailerFetcherFactory) build(skus []tracker.SKU) (tracker.Fetcher, err
 				UserAgent: getenvWith(f.lookup, "POKEMONCENTER_US_USER_AGENT", defaultUserAgent),
 			}
 			if f.db != nil {
+				pokemonCenter.RequestGate = &tracker.RetailerRequestGate{DB: f.db}
 				pokemonCenter.BeforeRequest = func(ctx context.Context, sku tracker.SKU) error {
 					return tracker.CheckSKUActive(ctx, f.db, sku)
 				}

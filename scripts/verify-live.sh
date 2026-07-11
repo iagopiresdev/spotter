@@ -39,6 +39,8 @@ command -v go >/dev/null 2>&1 || fail "go not found on PATH"
 TRACKER_PID=""
 TRACKER_BIN=""
 TRACKER_LOG=""
+SECOND_TRACKER_PID=""
+SECOND_TRACKER_LOG=""
 RELAY_PID=""
 RELAY_BIN=""
 RELAY_LOG=""
@@ -166,6 +168,7 @@ legacy_offset_still_fenced="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -t
   || fail "failed legacy offset update changed the offset or its fence"
 
 check_legacy_writer_migration_compatibility
+check_retailer_request_state_rollback
 
 log "checking database rejection of a null non-nullable scalar"
 if psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" >/dev/null 2>&1 <<'SQL'
@@ -385,7 +388,7 @@ TRACKER_LOG="$(mktemp "${TMPDIR:-/tmp}/spotter-tracker-log.XXXXXX")"
 log "building and booting cmd/tracker"
 go build -o "$TRACKER_BIN" ./cmd/tracker
 
-TARGET_REDSKY_KEY= "$TRACKER_BIN" >"$TRACKER_LOG" 2>&1 &
+TARGET_REDSKY_KEY="" "$TRACKER_BIN" >"$TRACKER_LOG" 2>&1 &
 TRACKER_PID=$!
 
 booted=0
@@ -403,6 +406,7 @@ if [[ "$booted" != "1" ]]; then
   fail "cmd/tracker did not reach its empty-allowlist steady state"
 fi
 
+check_tracker_singleton
 check_dynamic_tracker_reconciliation
 
 if ! stop_tracker; then

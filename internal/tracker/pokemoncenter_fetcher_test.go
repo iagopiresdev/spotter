@@ -21,6 +21,36 @@ func (f pokemonCenterRoundTripFunc) RoundTrip(request *http.Request) (*http.Resp
 	return f(request)
 }
 
+type recordingRetailerRequestGate struct {
+	reserveErr    error
+	resultErr     error
+	reserveCalls  int
+	resultCalls   int
+	retailerIDs   []int64
+	intervals     []time.Duration
+	lastResultErr error
+}
+
+func (g *recordingRetailerRequestGate) Reserve(_ context.Context, retailerID int64, interval time.Duration) error {
+	g.reserveCalls++
+	g.retailerIDs = append(g.retailerIDs, retailerID)
+	g.intervals = append(g.intervals, interval)
+	return g.reserveErr
+}
+
+func (g *recordingRetailerRequestGate) RecordResult(
+	_ context.Context,
+	retailerID int64,
+	interval time.Duration,
+	resultErr error,
+) error {
+	g.resultCalls++
+	g.retailerIDs = append(g.retailerIDs, retailerID)
+	g.intervals = append(g.intervals, interval)
+	g.lastResultErr = resultErr
+	return g.resultErr
+}
+
 func pokemonCenterResponse(status int, body string) *http.Response {
 	return &http.Response{
 		StatusCode: status,
@@ -160,6 +190,109 @@ func TestPokemonCenterFetcherPacesEveryRequestAcrossClients(t *testing.T) {
 	}
 }
 
+func TestPokemonCenterFetcherUsesPersistentGateForEveryRequest(t *testing.T) {
+	gate := &recordingRetailerRequestGate{}
+	var transportCalls atomic.Int32
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		switch request.URL.Path {
+		case "/tpci-ecommweb-api/auth/get-public-token":
+			return pokemonCenterResponse(http.StatusOK, `{"role":"CATALOG_BROWSER"}`), nil
+		case "/tpci-ecommweb-api/product/699-85363":
+			return pokemonCenterResponse(http.StatusOK, `{
+				"_code":[{"code":"699-85363"}],
+				"_availability":[{"state":"AVAILABLE"}]
+			}`), nil
+		default:
+			t.Fatalf("unexpected path %s", request.URL.Path)
+			return nil, nil
+		}
+	}))
+	interval := 30 * time.Second
+	fetcher := &PokemonCenterFetcher{UserAgent: "test-agent", RequestGate: gate}
+	observation, err := fetcher.Fetch(context.Background(), SKU{
+		RetailerID:   42,
+		ExternalID:   "699-85363",
+		PollInterval: interval,
+	}, &proxy.Proxy{HTTPClient: client})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if observation.Status != "in_stock" {
+		t.Fatalf("observation status = %q", observation.Status)
+	}
+	if gate.reserveCalls != 2 || gate.resultCalls != 1 || transportCalls.Load() != 2 {
+		t.Fatalf("gate reserve=%d result=%d transport=%d, want 2, 1, 2", gate.reserveCalls, gate.resultCalls, transportCalls.Load())
+	}
+	for index, retailerID := range gate.retailerIDs {
+		if retailerID != 42 || gate.intervals[index] != interval {
+			t.Fatalf("gate call %d retailer=%d interval=%s", index, retailerID, gate.intervals[index])
+		}
+	}
+	if gate.lastResultErr != nil {
+		t.Fatalf("successful fetch recorded result error %v", gate.lastResultErr)
+	}
+}
+
+func TestPokemonCenterFetcherFailsClosedWhenPersistentGateIsUnavailable(t *testing.T) {
+	gateErr := errors.New("database secret.internal:5432 unavailable")
+	gate := &recordingRetailerRequestGate{reserveErr: gateErr}
+	var transportCalls atomic.Int32
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		return nil, errors.New("unexpected transport call")
+	}))
+	fetcher := &PokemonCenterFetcher{UserAgent: "test-agent", RequestGate: gate}
+	_, err := fetcher.Fetch(context.Background(), SKU{
+		RetailerID:   42,
+		ExternalID:   "699-85363",
+		PollInterval: 30 * time.Second,
+	}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, gateErr) {
+		t.Fatalf("Fetch error = %v, want gate failure", err)
+	}
+	if strings.Contains(err.Error(), "secret.internal") {
+		t.Fatalf("Fetch error exposed gate details: %v", err)
+	}
+	if gate.reserveCalls != 1 || gate.resultCalls != 1 {
+		t.Fatalf("gate reserve=%d result=%d, want 1, 1", gate.reserveCalls, gate.resultCalls)
+	}
+	if transportCalls.Load() != 0 {
+		t.Fatalf("transport calls = %d, want 0", transportCalls.Load())
+	}
+}
+
+func TestPokemonCenterFetcherSuppressesObservationWhenGateResultCannotPersist(t *testing.T) {
+	gateErr := errors.New("request result unavailable")
+	gate := &recordingRetailerRequestGate{resultErr: gateErr}
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/tpci-ecommweb-api/auth/get-public-token":
+			return pokemonCenterResponse(http.StatusOK, `{"role":"CATALOG_BROWSER"}`), nil
+		case "/tpci-ecommweb-api/product/699-85363":
+			return pokemonCenterResponse(http.StatusOK, `{
+				"_code":[{"code":"699-85363"}],
+				"_availability":[{"state":"AVAILABLE"}]
+			}`), nil
+		default:
+			t.Fatalf("unexpected path %s", request.URL.Path)
+			return nil, nil
+		}
+	}))
+	fetcher := &PokemonCenterFetcher{UserAgent: "test-agent", RequestGate: gate}
+	observation, err := fetcher.Fetch(context.Background(), SKU{
+		RetailerID:   42,
+		ExternalID:   "699-85363",
+		PollInterval: 30 * time.Second,
+	}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, gateErr) {
+		t.Fatalf("Fetch error = %v, want result persistence failure", err)
+	}
+	if observation.Status != "" || observation.PriceUSD != nil || len(observation.Raw) != 0 {
+		t.Fatalf("gate result failure returned observation %+v", observation)
+	}
+}
+
 func TestPokemonCenterFetcherKeepsNetworkTimeoutAfterGateWait(t *testing.T) {
 	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		switch request.URL.Path {
@@ -249,6 +382,7 @@ func TestPokemonCenterFetcherHonorsCallerContextAtPacingGate(t *testing.T) {
 
 func TestPokemonCenterFetcherBoundsAllowlistCheckAfterPacingGate(t *testing.T) {
 	var transportCalls atomic.Int32
+	var checkCalls atomic.Int32
 	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		transportCalls.Add(1)
 		return nil, errors.New("unexpected transport call")
@@ -257,6 +391,9 @@ func TestPokemonCenterFetcherBoundsAllowlistCheckAfterPacingGate(t *testing.T) {
 	fetcher := &PokemonCenterFetcher{
 		UserAgent: "test-agent",
 		BeforeRequest: func(ctx context.Context, _ SKU) error {
+			if checkCalls.Add(1) == 1 {
+				return nil
+			}
 			<-ctx.Done()
 			return ctx.Err()
 		},
@@ -295,6 +432,14 @@ func TestPokemonCenterSessionAppliesRetailerWideBanBackoff(t *testing.T) {
 	retryAfterDelay := time.Until(fetcher.nextRequestAt)
 	if retryAfterDelay < 299*time.Second || retryAfterDelay > 301*time.Second {
 		t.Fatalf("server-directed shared delay = %s, want about 5m", retryAfterDelay)
+	}
+	fetcher.recordResult(&pokemoncenter.HTTPError{
+		Status:     http.StatusTooManyRequests,
+		RetryAfter: 2 * time.Hour,
+	}, interval)
+	cappedDelay := time.Until(fetcher.nextRequestAt)
+	if cappedDelay < 59*time.Minute || cappedDelay > 61*time.Minute {
+		t.Fatalf("capped server-directed delay = %s, want about 1h", cappedDelay)
 	}
 	fetcher.recordResult(nil, interval)
 	if fetcher.banFailures != 0 {
@@ -346,5 +491,67 @@ func TestPokemonCenterFetcherRechecksAllowlistAfterPacing(t *testing.T) {
 	}
 	if fetcher.banFailures != 0 || !fetcher.nextRequestAt.IsZero() {
 		t.Fatalf("inactive SKU changed retailer backoff: failures=%d next=%s", fetcher.banFailures, fetcher.nextRequestAt)
+	}
+}
+
+func TestPokemonCenterFetcherDoesNotReservePersistentSlotForInactiveSKU(t *testing.T) {
+	gate := &recordingRetailerRequestGate{}
+	var transportCalls atomic.Int32
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		return nil, errors.New("unexpected transport call")
+	}))
+	fetcher := &PokemonCenterFetcher{
+		UserAgent:     "test-agent",
+		RequestGate:   gate,
+		BeforeRequest: func(context.Context, SKU) error { return errSKUNotAllowlisted },
+	}
+	_, err := fetcher.Fetch(context.Background(), SKU{
+		RetailerID:   42,
+		ExternalID:   "699-85363",
+		PollInterval: 30 * time.Second,
+	}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, errSKUNotAllowlisted) {
+		t.Fatalf("Fetch error = %v, want inactive SKU", err)
+	}
+	if gate.reserveCalls != 0 || gate.resultCalls != 0 || transportCalls.Load() != 0 {
+		t.Fatalf("inactive fetch gate reserve=%d result=%d transport=%d", gate.reserveCalls, gate.resultCalls, transportCalls.Load())
+	}
+}
+
+func TestPokemonCenterFetcherRechecksBeforeEveryPersistentReservation(t *testing.T) {
+	gate := &recordingRetailerRequestGate{}
+	var checkCalls atomic.Int32
+	var transportCalls atomic.Int32
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		if request.URL.Path != "/tpci-ecommweb-api/auth/get-public-token" {
+			t.Fatalf("inactive product request reached transport: %s", request.URL.Path)
+		}
+		return pokemonCenterResponse(http.StatusOK, `{"role":"CATALOG_BROWSER"}`), nil
+	}))
+	fetcher := &PokemonCenterFetcher{
+		UserAgent:   "test-agent",
+		RequestGate: gate,
+		BeforeRequest: func(context.Context, SKU) error {
+			if checkCalls.Add(1) >= 4 {
+				return errSKUNotAllowlisted
+			}
+			return nil
+		},
+	}
+	_, err := fetcher.Fetch(context.Background(), SKU{
+		RetailerID:   42,
+		ExternalID:   "699-85363",
+		PollInterval: 30 * time.Second,
+	}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, errSKUNotAllowlisted) {
+		t.Fatalf("Fetch error = %v, want inactive SKU", err)
+	}
+	if checkCalls.Load() != 4 {
+		t.Fatalf("allowlist checks = %d, want 4", checkCalls.Load())
+	}
+	if gate.reserveCalls != 1 || gate.resultCalls != 1 || transportCalls.Load() != 1 {
+		t.Fatalf("gate reserve=%d result=%d transport=%d, want 1, 1, 1", gate.reserveCalls, gate.resultCalls, transportCalls.Load())
 	}
 }

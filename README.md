@@ -15,7 +15,7 @@ When a product is available at or below the operator's configured maximum price,
 | --- | --- | --- |
 | Pokemon Center US | Primary monitor | Public catalog session, exact-variant parsing, aggregate pacing, `Retry-After`, and defense-response backoff |
 | Target US | Secondary monitor | Read-only Redsky adapter; unavailable Target configuration does not stop Pokemon Center monitoring |
-| Monitor health | Implemented | Per-SKU attempts, successes, stable failure codes, backoff state, trace IDs, and freshness are persisted |
+| Monitor health | Implemented | Per-SKU health plus retailer-wide request deadlines, challenge state, stable failure codes, and freshness are persisted |
 | SKU operations | Implemented | Audited add, list, enable, and disable commands with retailer-scoped identity and a required maximum price |
 | Alerts | Implemented | Durable stdout or Telegram delivery for actionable stock and price events, with watch-only alerts for unsafe price states |
 | Handoff | Implemented | Prints or explicitly opens an official retailer link only after health, freshness, availability, and price checks pass |
@@ -39,7 +39,7 @@ flowchart LR
     C --> R[official retailer page]
 ```
 
-Each enabled SKU gets a scheduler loop. The tracker reconciles allowlist changes while it is running, so newly added, enabled, or disabled products take effect without a process restart. Pokemon Center requests share one retailer-wide pacing gate, so adding SKUs does not multiply aggregate request rate.
+Each enabled SKU gets a scheduler loop. The tracker reconciles allowlist changes while it is running, so newly added, enabled, or disabled products take effect without a process restart. Pokemon Center requests share one PostgreSQL-backed retailer pacing gate, so adding SKUs or restarting the process does not multiply aggregate request rate. A session advisory lock permits only one tracker process at a time.
 
 Successful observations and derived events commit in one transaction. Poll failures update `monitor_state` with a stable redacted failure code and the next scheduled attempt. Consumers resume from durable offsets; Postgres notifications only reduce latency.
 
@@ -54,6 +54,8 @@ The first healthy `in_stock` or `preorder` observation for a newly enabled SKU i
 - **Price-guarded links:** alerts and handoff omit the official product link when price is missing, above the ceiling, or monitor state is not ready.
 - **Manual acquisition:** only an explicit `handoff --open` command launches the validated page; Spotter never interacts with retailer UI.
 - **Durable delivery:** alert consumers use persisted offsets, retries, and dead letters.
+- **Single-owner runtime:** a second tracker exits before starting monitor work, and ownership loss stops the active runtime.
+- **Restart-safe pacing:** Pokemon Center request deadlines and challenge cooldowns survive process restarts.
 - **Audited mutations:** SKU add, enable, and disable operations write redacted audit records.
 
 ## Quick Start
@@ -91,6 +93,8 @@ set +a
 ```
 
 `make verify` is retailer-offline. It validates Go and TypeScript, checks generated event contracts and migrations, creates a disposable Postgres database, exercises event delivery and tracker startup, and tears everything down.
+
+For real deployment, account and subscription costs, Telegram setup, PostgreSQL topology, two-process hosting, backups, upgrades, and launch checks, see [Production setup](./docs/production-setup.md).
 
 ## Add A Product
 
@@ -138,7 +142,7 @@ go run ./cmd/spotter-cli status
 go run ./cmd/spotter-cli status --json
 ```
 
-Status includes enabled SKUs, latest availability and price, last attempt and success, consecutive failures, stable failure codes, next poll time, staleness, consumer lag, consumer heartbeat, and dead letters. When any SKU is enabled, `spotter.alert-relay.v1` is required: a missing heartbeat or one older than one minute makes status degraded. A dead letter degrades status for 15 minutes while remaining visible in the historical count afterward. The command prints the report and returns a nonzero exit status for degraded state.
+Status includes enabled SKUs, latest availability and price, last attempt and success, consecutive failures, stable failure codes, next poll time, retailer request deadlines and challenge state, staleness, consumer lag, consumer heartbeat, and dead letters. When any SKU is enabled, `spotter.alert-relay.v1` is required: a missing heartbeat or one older than one minute makes status degraded. A dead letter degrades status for 15 minutes while remaining visible in the historical count afterward. The command prints the report and returns a nonzero exit status for degraded state.
 
 ## Operator Handoff
 
@@ -165,7 +169,7 @@ The `--open` flag is an explicit operator action and accepts only the supported 
 
 ## Alert Semantics
 
-The alert relay consumes `stock-transition` events to `in_stock` or `preorder` and all `price-drop` events under the durable consumer name `spotter.alert-relay.v1`.
+The alert relay consumes `stock-transition` events to `in_stock` or `preorder`, all `price-drop` events, and all `price-available` events under the durable consumer name `spotter.alert-relay.v1`.
 
 - A **READY** alert includes the official product link only when the SKU is still enabled, monitor health certifies the latest observation, current availability remains actionable, and current price is within the configured ceiling.
 - A **WATCH** alert omits the link when current availability remains actionable but the SKU is disabled, monitor health is degraded or stale, or price is missing, above the ceiling, or otherwise unusable.
@@ -231,6 +235,7 @@ docs/                   Runbook, roadmap, and retailer posture records
 
 ## Documentation
 
+- [Production setup](./docs/production-setup.md)
 - [Operator runbook](./docs/agent-runbook.md)
 - [Monitoring roadmap](./docs/IMPLEMENTATION-PLAN.md)
 - [Pokemon Center US posture](./docs/retailers/pokemoncenter_us.md)

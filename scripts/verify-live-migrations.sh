@@ -187,3 +187,95 @@ SQL
   GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
     "$GOOSE_BIN" -dir migrations up >/dev/null
 }
+
+check_retailer_request_state_rollback() {
+  local initial_signature
+  local reapplied_state_valid
+  local rollback_signature
+  local state_reset
+
+  log "checking retailer request state rollback and reapply"
+  psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \
+    "UPDATE retailer_request_state
+        SET next_request_at = clock_timestamp() + interval '20 minutes',
+            consecutive_challenge_failures = 3,
+            last_failure_code = 'retailer_429',
+            updated_at = clock_timestamp()
+      WHERE retailer_id = (
+          SELECT id FROM retailers WHERE slug = 'pokemoncenter_us'
+      );" >/dev/null
+
+  initial_signature="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT extract(epoch FROM state.next_request_at)::TEXT
+            || '|' || state.consecutive_challenge_failures::TEXT
+            || '|' || state.last_failure_code
+       FROM retailer_request_state AS state
+       JOIN retailers AS retailer ON retailer.id = state.retailer_id
+      WHERE retailer.slug = 'pokemoncenter_us'
+        AND state.next_request_at > clock_timestamp()
+        AND state.consecutive_challenge_failures = 3
+        AND state.last_failure_code = 'retailer_429';")"
+  [[ -n "$initial_signature" ]] || fail "version 8 retailer request state seed failed"
+
+  GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
+    "$GOOSE_BIN" -dir migrations down-to 7 >/dev/null
+  rollback_signature="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT extract(epoch FROM state.next_request_at)::TEXT
+            || '|' || state.consecutive_challenge_failures::TEXT
+            || '|' || state.last_failure_code
+       FROM retailer_request_state AS state
+       JOIN retailers AS retailer ON retailer.id = state.retailer_id
+      WHERE retailer.slug = 'pokemoncenter_us';")"
+  [[ "$rollback_signature" == "$initial_signature" ]] \
+    || fail "version 8 rollback did not preserve retailer request safety state"
+
+  GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
+    "$GOOSE_BIN" -dir migrations up-to 8 >/dev/null
+  reapplied_state_valid="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT (
+              extract(epoch FROM state.next_request_at)::TEXT
+              || '|' || state.consecutive_challenge_failures::TEXT
+              || '|' || state.last_failure_code
+            ) = '$initial_signature'
+            AND state.next_request_at > clock_timestamp()
+            AND (
+                SELECT count(*) = 2
+                  FROM pg_constraint
+                 WHERE conrelid = 'retailer_request_state'::regclass
+                   AND conname IN (
+                       'retailer_request_state_failure_count_ck',
+                       'retailer_request_state_failure_code_ck'
+                   )
+                   AND convalidated
+            )
+            AND EXISTS (
+                SELECT 1
+                  FROM pg_index
+                 WHERE indexrelid = 'retailer_request_state_next_request_idx'::regclass
+                   AND indisvalid
+                   AND indisready
+            )
+       FROM retailer_request_state AS state
+       JOIN retailers AS retailer ON retailer.id = state.retailer_id
+      WHERE retailer.slug = 'pokemoncenter_us';")"
+  [[ "$reapplied_state_valid" == "t" ]] \
+    || fail "version 8 reapply did not preserve constrained retailer request state"
+
+  psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \
+    "UPDATE retailer_request_state
+        SET next_request_at = NULL,
+            consecutive_challenge_failures = 0,
+            last_failure_code = NULL,
+            updated_at = clock_timestamp()
+      WHERE retailer_id = (
+          SELECT id FROM retailers WHERE slug = 'pokemoncenter_us'
+      );" >/dev/null
+  state_reset="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT state.next_request_at IS NULL
+            AND state.consecutive_challenge_failures = 0
+            AND state.last_failure_code IS NULL
+       FROM retailer_request_state AS state
+       JOIN retailers AS retailer ON retailer.id = state.retailer_id
+      WHERE retailer.slug = 'pokemoncenter_us';")"
+  [[ "$state_reset" == "t" ]] || fail "retailer request state was not reset after migration verification"
+}

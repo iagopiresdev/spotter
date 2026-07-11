@@ -127,6 +127,10 @@ func monitorFailureCode(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "request_timeout"
+	case errors.Is(err, ErrInvalidRetailerRequestDelay):
+		return "retailer_pacing_invalid"
+	case errors.Is(err, errRetailerRequestGateUnavailable):
+		return "retailer_request_state_unavailable"
 	case errors.Is(err, proxy.ErrPoolExhausted):
 		return "proxy_pool_exhausted"
 	case errors.Is(err, errObservationStoreFailed):

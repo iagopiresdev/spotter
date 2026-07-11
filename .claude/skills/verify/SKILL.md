@@ -15,7 +15,7 @@ This is the repository's complete validation gate. It runs Go vet and tests, Typ
 
 ## Disposable Database
 
-The live phase creates a uniquely named `spotter_verify_*` database and refuses to reuse an existing database. It applies migrations, verifies an independent write/read/delete round trip, runs the Postgres-backed event bus, tracker, operator, and alert tests, sends a synthetic canonical event through the diagnostic relay and checks its durable offset, boots the tracker on the safe empty-allowlist path, verifies dynamic SKU reconciliation without retailer traffic, verifies the development supervisor removes the tracker and alert relay on TERM and peer failure, and drops only the database it created.
+The live phase creates a uniquely named `spotter_verify_*` database and refuses to reuse an existing database. It applies migrations, verifies an independent write/read/delete round trip, proves operational pacing state survives a migration rollback and reapply, runs the Postgres-backed event bus, tracker, operator, and alert tests, sends a synthetic canonical event through the diagnostic relay and checks its durable offset, boots the tracker on the safe empty-allowlist path, rejects a second tracker owner, verifies dynamic SKU reconciliation without retailer traffic, verifies the development supervisor removes the tracker and alert relay on TERM and peer failure, and drops only the database it created.
 
 Set `KEEP_VERIFY_DB=1` only when debugging a failed run. The generated database name is printed before creation.
 
