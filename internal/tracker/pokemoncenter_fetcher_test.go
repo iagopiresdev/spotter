@@ -122,14 +122,14 @@ func TestPokemonCenterFetcherRefreshesSessionOnceOnUnauthorized(t *testing.T) {
 	}
 }
 
-func TestPokemonCenterFetcherPacesRequestsAcrossClients(t *testing.T) {
-	var productCalls []time.Time
+func TestPokemonCenterFetcherPacesEveryRequestAcrossClients(t *testing.T) {
+	var requestTimes []time.Time
 	transport := pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestTimes = append(requestTimes, time.Now())
 		switch request.URL.Path {
 		case "/tpci-ecommweb-api/auth/get-public-token":
 			return pokemonCenterResponse(http.StatusOK, `{"role":"CATALOG_BROWSER"}`), nil
 		case "/tpci-ecommweb-api/product/699-85363":
-			productCalls = append(productCalls, time.Now())
 			return pokemonCenterResponse(http.StatusOK, `{
 				"_code":[{"code":"699-85363"}],
 				"_availability":[{"state":"AVAILABLE"}]
@@ -150,11 +150,13 @@ func TestPokemonCenterFetcherPacesRequestsAcrossClients(t *testing.T) {
 			t.Fatalf("Fetch: %v", err)
 		}
 	}
-	if len(productCalls) != 2 {
-		t.Fatalf("product calls = %d, want 2", len(productCalls))
+	if len(requestTimes) != 4 {
+		t.Fatalf("request count = %d, want 4", len(requestTimes))
 	}
-	if gap := productCalls[1].Sub(productCalls[0]); gap < 30*time.Millisecond {
-		t.Fatalf("shared-session request gap = %s, want at least 30ms", gap)
+	for i := 1; i < len(requestTimes); i++ {
+		if gap := requestTimes[i].Sub(requestTimes[i-1]); gap < 30*time.Millisecond {
+			t.Fatalf("request gap %d = %s, want at least 30ms", i, gap)
+		}
 	}
 }
 
@@ -226,5 +228,8 @@ func TestPokemonCenterFetcherRechecksAllowlistAfterPacing(t *testing.T) {
 	}
 	if transportCalls.Load() != 0 {
 		t.Fatalf("transport calls = %d, want 0", transportCalls.Load())
+	}
+	if fetcher.banFailures != 0 || !fetcher.nextRequestAt.IsZero() {
+		t.Fatalf("inactive SKU changed retailer backoff: failures=%d next=%s", fetcher.banFailures, fetcher.nextRequestAt)
 	}
 }

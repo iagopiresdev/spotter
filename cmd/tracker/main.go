@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,60 +28,31 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
-		dsn = "postgres:///spotter_dev?host=/tmp"
+		log.Error("tracker startup failed", "failure_code", "database_url_missing")
+		os.Exit(1)
 	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
-		log.Error("open db", "err", err)
+		log.Error("tracker startup failed", "failure_code", "database_configuration_invalid")
 		os.Exit(1)
 	}
 	defer db.Close()
-	if err := db.Ping(); err != nil {
-		log.Error("ping db", "err", err)
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer pingCancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		log.Error("tracker startup failed", "failure_code", "database_unavailable")
 		os.Exit(1)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	skus, err := loadTrackedSKUs(ctx, db)
-	if err != nil {
-		log.Error("load skus", "err", err)
-		os.Exit(1)
-	}
-	if len(skus) == 0 {
-		log.Warn("no skus in allowlist; sleeping until signal")
-		<-ctx.Done()
-		return
-	}
-
-	fetcher, err := buildRetailerFetcher(skus, os.Getenv, db)
-	if err != nil {
-		log.Error("configure retailer fetchers", "err", err)
-		os.Exit(2)
-	}
-
 	pool := proxy.NewDirectPool(10 * time.Second)
 	defer pool.Close()
-
-	sched := &tracker.Scheduler{
-		DB:         db,
-		Pool:       pool,
-		Fetcher:    fetcher,
-		Interval:   30 * time.Second,
-		Jitter:     3 * time.Second,
-		MaxBackoff: 15 * time.Minute,
-	}
-
-	primaryRetailer := "target"
-	if hasRetailer(skus, "pokemoncenter_us") {
-		primaryRetailer = "pokemoncenter_us"
-	}
-	log.Info("tracker starting", "sku_count", len(skus), "primary_retailer", primaryRetailer)
-	if err := sched.Run(ctx, skus); err != nil && !errors.Is(err, context.Canceled) {
-		log.Error("scheduler exited", "err", err)
+	if err := runTracker(ctx, db, pool, os.Getenv, log); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("tracker runtime stopped", "failure_code", "tracker_runtime_failed")
 		os.Exit(1)
 	}
 	log.Info("tracker stopped")
@@ -118,27 +90,47 @@ func loadTrackedSKUs(ctx context.Context, db *sql.DB) ([]tracker.SKU, error) {
 }
 
 func buildRetailerFetcher(skus []tracker.SKU, lookup func(string) string, db *sql.DB) (tracker.Fetcher, error) {
+	return newRetailerFetcherFactory(lookup, db).build(skus)
+}
+
+// retailerFetcherFactory belongs to the long-lived runtime, not an individual
+// scheduler. Its Pokemon Center adapter retains retailer-wide pacing, backoff,
+// and cookie-session state when allowlist reconciliation restarts a scheduler.
+type retailerFetcherFactory struct {
+	lookup        func(string) string
+	db            *sql.DB
+	pokemonCenter tracker.Fetcher
+}
+
+func newRetailerFetcherFactory(lookup func(string) string, db *sql.DB) *retailerFetcherFactory {
+	return &retailerFetcherFactory{lookup: lookup, db: db}
+}
+
+func (f *retailerFetcherFactory) build(skus []tracker.SKU) (tracker.Fetcher, error) {
 	fetchers := make(map[string]tracker.Fetcher, 2)
 	if hasRetailer(skus, "pokemoncenter_us") {
-		pokemonCenter := &tracker.PokemonCenterFetcher{
-			UserAgent: getenvWith(lookup, "POKEMONCENTER_US_USER_AGENT", defaultUserAgent),
-		}
-		if db != nil {
-			pokemonCenter.BeforeRequest = func(ctx context.Context, sku tracker.SKU) error {
-				return tracker.CheckSKUActive(ctx, db, sku)
+		if f.pokemonCenter == nil {
+			pokemonCenter := &tracker.PokemonCenterFetcher{
+				UserAgent: getenvWith(f.lookup, "POKEMONCENTER_US_USER_AGENT", defaultUserAgent),
 			}
+			if f.db != nil {
+				pokemonCenter.BeforeRequest = func(ctx context.Context, sku tracker.SKU) error {
+					return tracker.CheckSKUActive(ctx, f.db, sku)
+				}
+			}
+			f.pokemonCenter = pokemonCenter
 		}
-		fetchers["pokemoncenter_us"] = pokemonCenter
+		fetchers["pokemoncenter_us"] = f.pokemonCenter
 	}
 	if hasRetailer(skus, "target") {
-		apiKey := lookup("TARGET_REDSKY_KEY")
+		apiKey := f.lookup("TARGET_REDSKY_KEY")
 		if apiKey == "" {
 			return nil, errors.New("TARGET_REDSKY_KEY is required when Target SKUs are allowlisted")
 		}
 		fetchers["target"] = &tracker.TargetFetcher{
 			APIKey:    apiKey,
-			StoreID:   getenvWith(lookup, "TARGET_STORE_ID", "2069"),
-			UserAgent: getenvWith(lookup, "TARGET_USER_AGENT", defaultUserAgent),
+			StoreID:   getenvWith(f.lookup, "TARGET_STORE_ID", "2069"),
+			UserAgent: getenvWith(f.lookup, "TARGET_USER_AGENT", defaultUserAgent),
 		}
 	}
 	return tracker.NewRouterFetcher(fetchers)
@@ -154,6 +146,10 @@ func hasRetailer(skus []tracker.SKU, retailer string) bool {
 }
 
 func pollInterval(retailer, hint string) (time.Duration, error) {
+	minimum := 5 * time.Second
+	if retailer == "pokemoncenter_us" {
+		minimum = 30 * time.Second
+	}
 	if hint == "" {
 		switch retailer {
 		case "target":
@@ -168,8 +164,8 @@ func pollInterval(retailer, hint string) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("tracker: invalid rate_limit_hint for %s: %w", retailer, err)
 	}
-	if interval < 5*time.Second {
-		return 0, fmt.Errorf("tracker: rate_limit_hint for %s must be at least 5s", retailer)
+	if interval < minimum {
+		return 0, fmt.Errorf("tracker: rate_limit_hint for %s must be at least %s", retailer, minimum)
 	}
 	return interval, nil
 }

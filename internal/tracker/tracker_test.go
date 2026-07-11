@@ -585,7 +585,7 @@ func TestRecordObservationPublishesAtomicPriceDrop(t *testing.T) {
 	currentPrice := 29.99
 	sched := &Scheduler{DB: db}
 	if _, err := sched.recordObservation(context.Background(), "trace-price-baseline", sku, Observation{
-		Status:   "in_stock",
+		Status:   "preorder",
 		PriceUSD: &previousPrice,
 		Raw:      []byte(`{"price":34.99}`),
 	}, 0); err != nil {
@@ -593,7 +593,7 @@ func TestRecordObservationPublishesAtomicPriceDrop(t *testing.T) {
 	}
 
 	obsID, err := sched.recordObservation(context.Background(), "trace-price-drop", sku, Observation{
-		Status:   "in_stock",
+		Status:   "preorder",
 		PriceUSD: &currentPrice,
 		Raw:      []byte(`{"price":29.99}`),
 	}, 0)
@@ -748,70 +748,4 @@ type failingFetcher struct{}
 
 func (failingFetcher) Fetch(context.Context, SKU, *proxy.Proxy) (Observation, error) {
 	return Observation{}, errors.New("fetch: boom")
-}
-
-func TestTransitionAndPriceHelpers(t *testing.T) {
-	// unit-level sanity, no DB
-	if !transitioned("out_of_stock", "in_stock") {
-		t.Fatalf("expected transition")
-	}
-	if transitioned("in_stock", "in_stock") {
-		t.Fatalf("expected no transition")
-	}
-	if transitioned("", "in_stock") {
-		t.Fatalf("bootstrap is NOT a transition (first observation)")
-	}
-	if transitioned("unknown", "unknown") {
-		t.Fatalf("unknown->unknown is not a transition")
-	}
-	if transitioned("in_stock", "unknown") {
-		t.Fatalf("transition into unknown is not signal")
-	}
-	prev := 30.0
-	next := 25.0
-	if !priceChanged(&prev, &next) {
-		t.Fatalf("expected price drop")
-	}
-	same := 30.0
-	if priceChanged(&prev, &same) {
-		t.Fatalf("same price is not a drop")
-	}
-	if priceChanged(nil, &next) {
-		t.Fatalf("nil prev is not a drop")
-	}
-}
-
-func TestBackoffDurationDoublesAndCaps(t *testing.T) {
-	base := 30 * time.Second
-	maximum := 15 * time.Minute
-	tests := []struct {
-		failures int
-		want     time.Duration
-	}{
-		{failures: 0, want: base},
-		{failures: 1, want: time.Minute},
-		{failures: 2, want: 2 * time.Minute},
-		{failures: 10, want: maximum},
-	}
-	for _, test := range tests {
-		if got := backoffDuration(base, test.failures, maximum); got != test.want {
-			t.Fatalf("backoffDuration(%d)=%s, want %s", test.failures, got, test.want)
-		}
-	}
-}
-
-func TestIsBanClassification(t *testing.T) {
-	// Deliberately does not hit HTTP; we care about the errors.As logic.
-	if !isBan(statusTestError{status: 403}) {
-		t.Fatalf("expected 403 to classify as ban")
-	}
-	if !isBan(banSignalTestError{}) {
-		t.Fatalf("expected explicit challenge signal to classify as ban")
-	}
-	if isBan(errors.New("target: parse envelope: unexpected end of json input")) {
-		t.Fatalf("parse errors should not classify as ban")
-	}
-	if isBan(errors.New("upstream body contains status=429 but no typed status")) {
-		t.Fatalf("untyped text should not classify as ban")
-	}
 }

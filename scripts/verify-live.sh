@@ -50,208 +50,9 @@ DEV_PID_FILE=""
 DEV_SPAWN_BARRIER_FILE=""
 DB_CREATED=0
 
-stop_tracker() {
-  if [[ -z "$TRACKER_PID" ]]; then
-    TRACKER_PID=""
-    return 0
-  fi
-  if ! kill -0 "$TRACKER_PID" 2>/dev/null; then
-    local exited_pid="$TRACKER_PID"
-    TRACKER_PID=""
-    wait "$exited_pid" 2>/dev/null || true
-    return 1
-  fi
+# shellcheck source=scripts/verify-live-helpers.sh
+source scripts/verify-live-helpers.sh
 
-  kill -TERM "$TRACKER_PID" 2>/dev/null || true
-  for ((second = 0; second < SHUTDOWN_TIMEOUT_S; second++)); do
-    if ! kill -0 "$TRACKER_PID" 2>/dev/null; then
-      if wait "$TRACKER_PID"; then
-        TRACKER_PID=""
-        return 0
-      fi
-      TRACKER_PID=""
-      return 1
-    fi
-    sleep 1
-  done
-
-  kill -KILL "$TRACKER_PID" 2>/dev/null || true
-  wait "$TRACKER_PID" 2>/dev/null || true
-  TRACKER_PID=""
-  return 1
-}
-
-stop_relay() {
-  if [[ -z "$RELAY_PID" ]]; then
-    RELAY_PID=""
-    return 0
-  fi
-  if ! kill -0 "$RELAY_PID" 2>/dev/null; then
-    local exited_pid="$RELAY_PID"
-    RELAY_PID=""
-    wait "$exited_pid" 2>/dev/null || true
-    return 1
-  fi
-
-  kill -TERM "$RELAY_PID" 2>/dev/null || true
-  for ((second = 0; second < SHUTDOWN_TIMEOUT_S; second++)); do
-    if ! kill -0 "$RELAY_PID" 2>/dev/null; then
-      if wait "$RELAY_PID"; then
-        RELAY_PID=""
-        return 0
-      fi
-      RELAY_PID=""
-      return 1
-    fi
-    sleep 1
-  done
-
-  kill -KILL "$RELAY_PID" 2>/dev/null || true
-  wait "$RELAY_PID" 2>/dev/null || true
-  RELAY_PID=""
-  return 1
-}
-
-stop_pid() {
-  local pid="$1"
-  local second
-
-  [[ -n "$pid" ]] || return 0
-  if ! kill -0 "$pid" 2>/dev/null; then
-    wait "$pid" 2>/dev/null || true
-    return 0
-  fi
-
-  kill -TERM "$pid" 2>/dev/null || true
-  for ((second = 0; second < SHUTDOWN_TIMEOUT_S; second++)); do
-    if ! kill -0 "$pid" 2>/dev/null; then
-      wait "$pid" 2>/dev/null || true
-      return 0
-    fi
-    sleep 1
-  done
-  kill -KILL "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-}
-
-cleanup_dev_supervisor() {
-  stop_pid "$DEV_SUPERVISOR_PID"
-  stop_pid "$DEV_TRACKER_PID"
-  stop_pid "$DEV_RELAY_PID"
-  DEV_SUPERVISOR_PID=""
-  DEV_TRACKER_PID=""
-  DEV_RELAY_PID=""
-}
-
-read_dev_pid() {
-  local name="$1"
-  local value
-  value="$(awk -F= -v name="$name" '$1 == name { print $2 }' "$DEV_PID_FILE")"
-  [[ "$value" =~ ^[1-9][0-9]*$ ]] || fail "dev supervisor wrote an invalid $name pid"
-  printf '%s\n' "$value"
-}
-
-start_dev_supervisor() {
-  DEV_LOG="$(mktemp "${TMPDIR:-/tmp}/spotter-dev-log.XXXXXX")"
-  DEV_PID_FILE="$(mktemp "${TMPDIR:-/tmp}/spotter-dev-pids.XXXXXX")"
-  : >"$DEV_PID_FILE"
-
-  SPOTTER_DEV_PID_FILE="$DEV_PID_FILE" \
-    bash scripts/dev.sh >"$DEV_LOG" 2>&1 &
-  DEV_SUPERVISOR_PID=$!
-
-  local ready=0
-  local second
-  for ((second = 0; second < BOOT_TIMEOUT_S; second++)); do
-    if [[ -s "$DEV_PID_FILE" ]] \
-      && grep -q "eventbus: consumer ready" "$DEV_LOG" \
-      && grep -q "no skus in allowlist; sleeping until signal" "$DEV_LOG"; then
-      ready=1
-      break
-    fi
-    kill -0 "$DEV_SUPERVISOR_PID" 2>/dev/null || break
-    sleep 1
-  done
-  if [[ "$ready" != "1" ]]; then
-    sed -n '1,160p' "$DEV_LOG" >&2
-    fail "scripts/dev.sh did not reach its ready state"
-  fi
-
-  DEV_RELAY_PID="$(read_dev_pid relay)"
-  DEV_TRACKER_PID="$(read_dev_pid tracker)"
-  kill -0 "$DEV_RELAY_PID" 2>/dev/null || fail "dev relay child is not running"
-  kill -0 "$DEV_TRACKER_PID" 2>/dev/null || fail "dev tracker child is not running"
-}
-
-start_dev_supervisor_at_tracker_spawn_barrier() {
-  DEV_LOG="$(mktemp "${TMPDIR:-/tmp}/spotter-dev-log.XXXXXX")"
-  DEV_SPAWN_BARRIER_FILE="$(mktemp "${TMPDIR:-/tmp}/spotter-dev-spawn-barrier.XXXXXX")"
-  rm -f "$DEV_SPAWN_BARRIER_FILE" "${DEV_SPAWN_BARRIER_FILE}.release"
-
-  SPOTTER_DEV_TEST_TRACKER_SPAWN_BARRIER_FILE="$DEV_SPAWN_BARRIER_FILE" \
-    bash scripts/dev.sh >"$DEV_LOG" 2>&1 &
-  DEV_SUPERVISOR_PID=$!
-
-  local reached_barrier=0
-  local second
-  for ((second = 0; second < BOOT_TIMEOUT_S; second++)); do
-    if [[ -s "$DEV_SPAWN_BARRIER_FILE" ]]; then
-      reached_barrier=1
-      break
-    fi
-    kill -0 "$DEV_SUPERVISOR_PID" 2>/dev/null || break
-    sleep 1
-  done
-  if [[ "$reached_barrier" != "1" ]]; then
-    sed -n '1,160p' "$DEV_LOG" >&2
-    fail "scripts/dev.sh did not reach the tracker spawn barrier"
-  fi
-
-  DEV_RELAY_PID="$(awk -F= '$1 == "relay" { print $2 }' "$DEV_SPAWN_BARRIER_FILE")"
-  DEV_TRACKER_PID="$(awk -F= '$1 == "tracker" { print $2 }' "$DEV_SPAWN_BARRIER_FILE")"
-  [[ "$DEV_RELAY_PID" =~ ^[1-9][0-9]*$ ]] \
-    || fail "dev supervisor wrote an invalid relay spawn pid"
-  [[ "$DEV_TRACKER_PID" =~ ^[1-9][0-9]*$ ]] \
-    || fail "dev supervisor wrote an invalid tracker spawn pid"
-  kill -0 "$DEV_RELAY_PID" 2>/dev/null || fail "dev relay spawn child is not running"
-  kill -0 "$DEV_TRACKER_PID" 2>/dev/null || fail "dev tracker spawn child is not running"
-}
-
-clear_dev_artifacts() {
-  [[ -z "$DEV_LOG" ]] || rm -f "$DEV_LOG"
-  [[ -z "$DEV_PID_FILE" ]] || rm -f "$DEV_PID_FILE"
-  if [[ -n "$DEV_SPAWN_BARRIER_FILE" ]]; then
-    rm -f "$DEV_SPAWN_BARRIER_FILE" "${DEV_SPAWN_BARRIER_FILE}.release"
-  fi
-  DEV_LOG=""
-  DEV_PID_FILE=""
-  DEV_SPAWN_BARRIER_FILE=""
-}
-
-drop_verify_database() {
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c \
-    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$VERIFY_DB_NAME' AND pid <> pg_backend_pid();" \
-    >/dev/null
-  dropdb "$VERIFY_DB_NAME" >/dev/null
-  DB_CREATED=0
-}
-
-cleanup() {
-  local exit_status=$?
-  set +e
-  cleanup_dev_supervisor || true
-  stop_relay || true
-  stop_tracker || true
-  clear_dev_artifacts
-  [[ -z "$RELAY_BIN" ]] || rm -f "$RELAY_BIN"
-  [[ -z "$RELAY_LOG" ]] || rm -f "$RELAY_LOG"
-  [[ -z "$TRACKER_BIN" ]] || rm -f "$TRACKER_BIN"
-  [[ -z "$TRACKER_LOG" ]] || rm -f "$TRACKER_LOG"
-  if [[ "$DB_CREATED" == "1" && "${KEEP_VERIFY_DB:-0}" != "1" ]]; then
-    drop_verify_database >/dev/null 2>&1 || true
-  fi
-  return "$exit_status"
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -571,7 +372,7 @@ TRACKER_LOG="$(mktemp "${TMPDIR:-/tmp}/spotter-tracker-log.XXXXXX")"
 log "building and booting cmd/tracker"
 go build -o "$TRACKER_BIN" ./cmd/tracker
 
-"$TRACKER_BIN" >"$TRACKER_LOG" 2>&1 &
+TARGET_REDSKY_KEY= "$TRACKER_BIN" >"$TRACKER_LOG" 2>&1 &
 TRACKER_PID=$!
 
 booted=0
@@ -588,6 +389,8 @@ if [[ "$booted" != "1" ]]; then
   sed -n '1,160p' "$TRACKER_LOG" >&2
   fail "cmd/tracker did not reach its empty-allowlist steady state"
 fi
+
+check_dynamic_tracker_reconciliation
 
 if ! stop_tracker; then
   sed -n '1,160p' "$TRACKER_LOG" >&2

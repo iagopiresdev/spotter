@@ -60,6 +60,14 @@ func BuildRedskyURL(tcin, storeID, apiKey, visitorID string) string {
 	return RedskyBase + "?" + q.Encode()
 }
 
+// ProductURL returns Target's stable public product page for a TCIN.
+func ProductURL(tcin string) (string, error) {
+	if !isDecimal(tcin) {
+		return "", fmt.Errorf("target: invalid tcin %q", tcin)
+	}
+	return fmt.Sprintf("https://www.target.com/p/-/A-%s", tcin), nil
+}
+
 // ParseRedskyPayload turns a raw JSON body into a Stock, minus URL.
 // Missing price data is allowed, but fulfillment must retain at least one
 // recognizable availability field. Otherwise a schema shift could look like
@@ -147,7 +155,10 @@ func FetchStock(ctx context.Context, f Fetcher, tcin, storeID, apiKey, userAgent
 	if err != nil {
 		return Stock{}, err
 	}
-	parsed.URL = fmt.Sprintf("https://www.target.com/p/-/A-%s", tcin)
+	parsed.URL, err = ProductURL(tcin)
+	if err != nil {
+		return Stock{}, err
+	}
 	return parsed, nil
 }
 

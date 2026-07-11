@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -81,7 +79,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer closeListener(listener)
+	defer func() { closeListener(listener) }()
 
 	if err := c.ensureOffsetRow(ctx); err != nil {
 		return fmt.Errorf("eventbus.Consumer.Run: ensure offset: %w", err)
@@ -112,6 +110,10 @@ func (c *Consumer) Run(ctx context.Context) error {
 			log.Error("eventbus: durable drain failed",
 				"consumer", c.Name,
 				"failure_code", "event_store_unavailable")
+		} else if err := c.touchHeartbeat(ctx); err != nil {
+			log.Error("eventbus: heartbeat update failed",
+				"consumer", c.Name,
+				"failure_code", "event_store_unavailable")
 		}
 
 		waitCtx, cancel := context.WithTimeout(ctx, pollInterval)
@@ -126,7 +128,15 @@ func (c *Consumer) Run(ctx context.Context) error {
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			continue
 		}
-		return fmt.Errorf("eventbus.Consumer.Run: notification listener failed: %w", waitErr)
+		log.Warn("eventbus: notification listener disconnected",
+			"consumer", c.Name,
+			"failure_code", "event_listener_disconnected")
+		closeListener(listener)
+		listener, err = reopenListener(ctx, c.DSN, c.Name, pollInterval, openListener)
+		if err != nil {
+			return fmt.Errorf("eventbus.Consumer.Run: restore notification listener: %w", err)
+		}
+		log.Info("eventbus: notification listener restored", "consumer", c.Name)
 	}
 }
 
@@ -163,42 +173,6 @@ func (c *Consumer) config() (time.Duration, int, int, *slog.Logger, error) {
 		log = slog.Default()
 	}
 	return pollInterval, poisonThreshold, batchSize, log, nil
-}
-
-func openListener(ctx context.Context, dsn, consumerName string) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return nil, fmt.Errorf("eventbus.Consumer: connect listener: %w", err)
-	}
-	closeOnError := func(err error) (*pgx.Conn, error) {
-		closeListener(conn)
-		return nil, err
-	}
-
-	var locked bool
-	if err := conn.QueryRow(ctx,
-		`SELECT pg_try_advisory_lock($1, hashtext($2))`,
-		consumerLockScope,
-		consumerName,
-	).Scan(&locked); err != nil {
-		return closeOnError(fmt.Errorf("eventbus.Consumer: acquire singleton lock: %w", err))
-	}
-	if !locked {
-		return closeOnError(fmt.Errorf("%w: %q", ErrConsumerAlreadyRunning, consumerName))
-	}
-	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{ChannelName}.Sanitize()); err != nil {
-		return closeOnError(fmt.Errorf("eventbus.Consumer: LISTEN: %w", err))
-	}
-	return conn, nil
-}
-
-func closeListener(conn *pgx.Conn) {
-	if conn == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = conn.Close(ctx)
 }
 
 func (c *Consumer) drain(ctx context.Context, batchSize, poisonThreshold int, log *slog.Logger) error {
@@ -270,6 +244,18 @@ func (c *Consumer) ensureOffsetRow(ctx context.Context) error {
 		ON CONFLICT (consumer_name) DO NOTHING
 	`, c.Name)
 	return err
+}
+
+func (c *Consumer) touchHeartbeat(ctx context.Context) error {
+	result, err := c.DB.ExecContext(ctx, `
+		UPDATE consumer_offsets
+		   SET updated_at = now()
+		 WHERE consumer_name = $1
+	`, c.Name)
+	if err != nil {
+		return err
+	}
+	return requireOneRow(result, "update consumer heartbeat")
 }
 
 func (c *Consumer) readOffset(ctx context.Context) (int64, error) {

@@ -210,6 +210,40 @@ func TestConsumerPollingFallback(t *testing.T) {
 	stopConsumer(t, cancel, errorsCh)
 }
 
+func TestConsumerRefreshesHeartbeatWhileIdle(t *testing.T) {
+	db := openDB(t)
+	name := "test.heartbeat." + uuid.NewString()
+	cleanupRows(t, db, "trace-heartbeat-unused", name)
+	setOffset(t, db, name, maxEventID(t, db))
+
+	consumer := &Consumer{
+		Name:         name,
+		DSN:          testDSN(t),
+		DB:           db,
+		PollInterval: 50 * time.Millisecond,
+		Handler:      func(context.Context, Row) error { return nil },
+	}
+	cancel, errorsCh := startConsumer(t, consumer)
+	if _, err := db.Exec(`
+		UPDATE consumer_offsets
+		   SET updated_at = now() - interval '10 minutes'
+		 WHERE consumer_name = $1
+	`, name); err != nil {
+		cancel()
+		t.Fatalf("age heartbeat: %v", err)
+	}
+	eventually(t, time.Second, func() bool {
+		var fresh bool
+		err := db.QueryRow(`
+			SELECT updated_at > now() - interval '5 seconds'
+			  FROM consumer_offsets
+			 WHERE consumer_name = $1
+		`, name).Scan(&fresh)
+		return err == nil && fresh
+	})
+	stopConsumer(t, cancel, errorsCh)
+}
+
 func TestConsumerOffsetReplaySkipsPreviouslyProcessedEvents(t *testing.T) {
 	db := openDB(t)
 	name := "test.offset-replay." + uuid.NewString()

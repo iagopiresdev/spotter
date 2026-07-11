@@ -74,6 +74,21 @@ func TestBuildRedskyURLIsStable(t *testing.T) {
 	}
 }
 
+func TestProductURLValidatesTCIN(t *testing.T) {
+	got, err := ProductURL(testTCIN)
+	if err != nil {
+		t.Fatalf("ProductURL: %v", err)
+	}
+	if got != "https://www.target.com/p/-/A-"+testTCIN {
+		t.Fatalf("ProductURL = %q", got)
+	}
+	for _, invalid := range []string{"", "abc", "12/34"} {
+		if _, err := ProductURL(invalid); err == nil {
+			t.Fatalf("ProductURL accepted %q", invalid)
+		}
+	}
+}
+
 func TestParseRedskyPayload_InStockShipping(t *testing.T) {
 	body := []byte(`{
 		"data": {

@@ -1,68 +1,270 @@
-# Spotter Agent Runbook
+# Spotter Operator Runbook
 
-Spotter is designed so an agent or operator can build and verify each implemented layer from a clean checkout without using a live retailer account. This document describes the current repository, not planned commands presented as finished behavior.
+This runbook covers the implemented Pokemon Center-first monitor, durable alerts, safe SKU lifecycle, status inspection, and manual official-link handoff. It does not describe planned purchase automation because Spotter has none.
 
-## Safety Controls
+## Safety Boundary
 
-Agent operation does not remove purchase controls:
+Spotter may monitor an allowlisted SKU, compare its observed price with a configured ceiling, notify the operator, and open a validated official product page after an explicit `handoff --open` command.
 
-- `SPOTTER_DRY_RUN=1` remains the checkout default when checkout exists.
-- A live order will require an audited, expiring arm operation.
-- CVV data is never persisted. Automated execution will resolve an ephemeral secret reference at attempt time and discard it.
-- Allowlist changes, concurrency changes, the global checkout switch, and captcha cost controls remain explicit audited operations.
+Spotter does not interact with that page. The operator manually handles every retailer queue, CAPTCHA, waiting room, login, cart change, quantity selection, form, checkout step, payment step, and order submission in the normal visible browser.
 
-These controls protect spend, account health, and repeatability. They do not change Spotter's purpose as a single-operator Pokemon retail scalping bot.
+If monitoring encounters a challenge, it backs off and records degraded health. Do not use alternate endpoints, browser fingerprint changes, proxy evasion, or automated challenge solving to continue.
 
-## Implemented Commands
+## Initial Setup
 
-| Command | Current guarantee |
-|---|---|
-| `make setup` | Installs Node dependencies, tidies Go modules, installs required Go tools when missing, and synchronizes local rules when configured. |
-| `make verify` | Runs the complete static, event-codegen drift, unit, disposable-Postgres, migration, relay, and tracker process gate. |
-| `make verify-live` | Runs the disposable-Postgres package tests, a synthetic relay delivery, tracker boot/shutdown, and development-supervisor process cleanup checks. |
-| `make migrate` | Applies migrations to `DATABASE_URL`, or to the local `spotter_dev` default when it is unset. |
-| `make codegen-events` | Regenerates Go event structures from the TypeScript schema. |
-| `make dev` | Builds and supervises temporary tracker and diagnostic-subscriber binaries against `DATABASE_URL`, stopping both on a signal or peer exit. |
+Prerequisites:
 
-The diagnostic subscriber records its own durable offset and logs event metadata only. It never logs payloads and is not a checkout dispatcher.
+- Go 1.26.4
+- Node.js 22 or newer
+- PostgreSQL 17
+- `make`
 
-`retailers.rate_limit_hint` uses Go duration syntax for implemented monitors. The seeded values are `30s` for Pokemon Center US and `8s` for Target US. The tracker rejects configured intervals below five seconds and backs repeated failures off to 15 minutes.
+Create and configure the local database:
 
-Set `sku_allowlist.enabled = false` to stop an existing poller without deleting its observation or event history. Newly added or re-enabled rows are loaded on tracker restart.
+```sh
+createdb spotter_dev
+cp .env.example .env
+make setup
+make migrate
+make verify
+```
 
-All publishers must acquire their domain row locks before inserting into `event_log`, publish as the last database operation, and commit promptly. Migration `00003` serializes event inserts before ID allocation so committed IDs remain safe for high-water offsets; reversing the lock order can deadlock concurrent publishers.
+`make verify` is the complete retailer-offline gate. It validates Go and TypeScript, checks generated event contracts and migrations, runs disposable-Postgres tests, exercises relay delivery and tracker lifecycle, and cleans up.
 
-Stop every eventbus consumer before applying migration `00003`. The migration resets pre-serialization offsets for one replay, rejects detected live consumers, and installs a database fence that prevents an in-flight v2 consumer from restoring a stale high-water ID. Restart consumers only after the migration commits.
+Make targets load `.env`. Direct `go run` commands do not, so load it once in each operator shell:
 
-Migration `00003` validates the existing event history and builds ordering indexes while holding exclusive event-bus table locks. Treat it as a maintenance-window migration: inspect the event-log row count and duplicate event IDs first, take a backup, stop publishers and consumers, apply the migration, then restart them. The current internal deployment is small enough for the single transactional migration; split validation and concurrent index builds before using it on a large retained history.
+```sh
+set -a
+. ./.env
+set +a
+```
 
-## External Seams
+Every database-backed CLI command requires an explicit `DATABASE_URL`. Status, digest, SKU operations, and handoff never guess a default database when that variable is absent.
 
-Every external integration must have a fake or replay driver before it is accepted. This applies to retailer fetchers, proxy providers, captcha solvers, signal sources, Telegram, and advisory classification. Real drivers require explicit operator invocation.
+## Configuration
 
-Recorded retailer or solver interactions belong under `tests/fixtures/<layer>/` after redaction. Offline verification never contacts Pokemon Center, Target, a solver, or a proxy provider.
+Required for normal local operation:
 
-## Determinism
+```dotenv
+DATABASE_URL=postgres:///spotter_dev?host=/tmp
+SPOTTER_ACTOR=local-operator
+SPOTTER_ALERT_DRIVER=stdout
+```
 
-1. Every CLI command intended for automation exposes stable JSON output and meaningful exit codes.
-2. Tests inject time and randomness when assertions depend on them.
-3. The classifier is pure and versioned through `ClassifierVersion`.
-4. Every validation claim maps to a test or Make target.
-5. Criteria that need money, external accounts, or a long observation window remain explicitly open until run live with operator approval.
+Pokemon Center needs no account credentials. `POKEMONCENTER_US_USER_AGENT` is an optional override.
 
-## Classifier Changes
+Target SKUs require `TARGET_REDSKY_KEY`. `TARGET_STORE_ID` defaults to `2069`, and `TARGET_USER_AGENT` is optional. If the key is absent, enabled Target SKUs become degraded with `retailer_configuration_missing`; Pokemon Center continues running.
 
-To change the failure taxonomy:
+### Telegram
 
-1. Add or update the `failure_buckets` and `retry_policies` migration data when the bucket model changes.
-2. Update the deterministic rule and bump `ClassifierVersion`.
-3. Add co-authored specification coverage to `tests/fixtures/triage/eval.json` and pin its metadata to the classifier version.
-4. Preserve the frozen regression set except for documented schema or label corrections. Do not call a set unseen after its cases have influenced the rules.
-5. Have a separate author create the next unseen set before developing the next classifier version.
-6. Run `go test ./internal/triage -count=1` and update `docs/failure-taxonomy.md` with honest methodology and limitations.
+Set:
 
-## Live Criteria
+```dotenv
+SPOTTER_ALERT_DRIVER=telegram
+TELEGRAM_BOT_TOKEN_FILE=/absolute/private/path/to/telegram-bot-token
+TELEGRAM_CHAT_ID=your-private-chat-id
+```
 
-Real Target orders, 24-hour ban-rate windows, proxy geography, and paid captcha solves require live infrastructure and explicit operator approval. Offline fakes can verify orchestration, but they do not close those criteria.
+Create the token file outside the repository with mode `0600`. Put only the bot token in that file, with optional surrounding whitespace. Do not place the token itself in `.env`, shell history, command arguments, logs, screenshots, or test fixtures.
 
-The current repository has Pokemon Center US and Target US monitors, but no checkout worker, signal source, profile store, captcha driver, Python vision layer, or runtime redaction layer. Their future runbook sections should be added only when the corresponding code and verification commands exist.
+The relay rejects a missing, empty, oversized, or unreadable token file. Use a dedicated operator-owned test chat for a controlled live verification.
+
+## Start The Runtime
+
+Start the tracker and alert relay under one foreground supervisor:
+
+```sh
+make dev
+```
+
+Run only the alert relay when the tracker is managed separately:
+
+```sh
+make alerts
+```
+
+The alert driver defaults to stdout. `make dev` supervises both required processes and stops the remaining child if either exits. `make dev` and `make alerts` are foreground development processes. They do not install launchd services or promise automatic restart after logout, crash, or reboot.
+
+Use `Ctrl-C` for normal shutdown. The tracker preserves monitor state and the alert relay preserves its durable consumer offset in Postgres.
+
+## Add A SKU
+
+Use the CLI, not ad hoc SQL:
+
+```sh
+go run ./cmd/spotter-cli sku add \
+  --retailer pokemoncenter_us \
+  --sku 10-10377-109 \
+  --label "Pokemon Center product" \
+  --max-price 59.99
+```
+
+The command:
+
+- Validates the retailer and SKU format.
+- Requires a nonempty label and positive maximum price.
+- Upserts the exact `(retailer, external_sku)` identity.
+- Enables monitoring and forces `auto_checkout = false`.
+- Writes a redacted `sku.upsert` audit event.
+
+The running tracker reconciles allowlist changes every five seconds.
+
+## List, Disable, Or Enable
+
+```sh
+go run ./cmd/spotter-cli sku list
+go run ./cmd/spotter-cli sku list --retailer pokemoncenter_us --json
+
+go run ./cmd/spotter-cli sku disable \
+  --retailer pokemoncenter_us \
+  --sku 10-10377-109
+
+go run ./cmd/spotter-cli sku enable \
+  --retailer pokemoncenter_us \
+  --sku 10-10377-109
+```
+
+Disable preserves observations, monitor state, events, and audit history. Always provide both retailer and SKU so an identifier from another retailer cannot be changed accidentally.
+
+## Inspect Status
+
+```sh
+go run ./cmd/spotter-cli status
+go run ./cmd/spotter-cli status --json
+```
+
+Top-level states:
+
+| State | Meaning |
+| --- | --- |
+| `healthy` | Every enabled SKU is fresh, the required alert relay heartbeat is current, and no durable consumer has an active failure or dead letter from the last 15 minutes |
+| `starting` | At least one enabled SKU is waiting for its first attempt |
+| `degraded` | A SKU is failing or stale; the required alert relay is missing or stale; or a durable consumer has an active failure or dead letter from the last 15 minutes |
+| `idle` | No SKU is enabled |
+
+The report includes:
+
+- Last known status and price.
+- Last observation, attempt, and success times.
+- Stable last failure code and consecutive failure count.
+- Next poll time and trace ID.
+- Staleness.
+- Each consumer's offset, event lag, retry state, and dead-letter count.
+- Whether the required `spotter.alert-relay.v1` consumer is missing or its heartbeat is older than one minute.
+
+`status` still prints its report when degraded, then returns a nonzero exit status. Automation should parse `--json` and treat that exit as an operational alert.
+
+Dead-letter counts remain visible for historical diagnosis. A dead letter affects top-level health for 15 minutes rather than pinning the service degraded forever; investigate the event ID and stable failure code during that window.
+
+## Understand Monitor Failures
+
+Common stable codes:
+
+| Code | Operator action |
+| --- | --- |
+| `retailer_configuration_missing` | Configure the optional retailer dependency or disable that retailer's SKU |
+| `retailer_401`, `retailer_403`, `retailer_418`, `retailer_429` | Leave backoff in place; inspect retailer posture and do not bypass the response |
+| `retailer_404` | Verify the public SKU and official product page |
+| `retailer_5xx` | Wait for scheduled retry and confirm retailer recovery |
+| `request_timeout`, `dns_failure`, `transport_failure` | Check local network and retry schedule |
+| `response_io_failure`, `fetch_failed` | Inspect trace-correlated redacted logs and run the explicit canary if approved |
+
+Raw retailer response bodies, cookies, incident details, Telegram tokens, and connection strings must not be copied into issues or shared evidence.
+
+## Alert Behavior
+
+The consumer `spotter.alert-relay.v1` handles:
+
+- `stock-transition` to `in_stock`.
+- `stock-transition` to `preorder`.
+- Every `price-drop` event.
+
+It ignores out-of-stock transitions and unrelated event types.
+
+The first healthy in-stock or preorder observation after adding a SKU intentionally emits an `unknown` transition and can alert immediately. Initial out-of-stock or unknown observations remain silent.
+
+An actionable **READY** alert includes the official product URL only when the SKU remains enabled, monitor health certifies the latest observation, current availability remains actionable, and current price is known and at or below the SKU ceiling.
+
+A **WATCH** alert preserves visibility when current availability remains actionable but omits the link when state is disabled, degraded, stale, missing a ceiling, missing a price, or above the ceiling. Delayed events are enriched from the latest certified observation; events superseded by unavailable state are dropped so a retry or replay cannot present obsolete availability.
+
+Delivery is at-least-once. Failures use stable codes, retry through the durable consumer, and eventually appear in `event_dead_letter`. The canonical stock event remains unchanged. A process failure after Telegram or stdout accepts a message but before the offset transaction commits can produce a duplicate with the same event ID.
+
+The event consumer refreshes its Postgres heartbeat on each idle poll. When any SKU is enabled, `spotter-cli status` treats a missing alert consumer or heartbeat older than one minute as degraded. Start `make alerts` before relying on unattended notifications.
+
+## Manual Handoff
+
+Print a guarded handoff result:
+
+```sh
+go run ./cmd/spotter-cli handoff \
+  --retailer pokemoncenter_us \
+  --sku 10-10377-109
+```
+
+Open the validated official page in the normal visible browser only after the same checks pass:
+
+```sh
+go run ./cmd/spotter-cli handoff \
+  --retailer pokemoncenter_us \
+  --sku 10-10377-109 \
+  --open
+```
+
+The `--open` flag is an explicit operator action. It accepts only HTTPS URLs on `www.pokemoncenter.com` or `www.target.com`, launches the operating system's normal browser handler, and performs no page interaction.
+
+Handoff blocks with a stable reason when state is not safe:
+
+| Reason | Meaning |
+| --- | --- |
+| `sku_disabled` | Monitoring is disabled for this exact SKU |
+| `monitor_not_ready` | No healthy monitor attempt is available yet |
+| `monitor_degraded` | The latest poll or configuration is unhealthy |
+| `monitor_observation_stale` | Latest observation is not the one certified by current monitor state |
+| `observation_stale` | The last attempt is outside the freshness window |
+| `no_observation` | No normalized stock observation exists |
+| `not_available` | Latest status is neither in stock nor preorder |
+| `price_ceiling_missing` | No safe maximum price is configured |
+| `price_ceiling_invalid` | The stored maximum price is non-finite or non-positive; repair the SKU through an audited upsert |
+| `price_unknown` | The latest observation has no usable price |
+| `price_invalid` | The latest stored price is negative or non-finite and cannot authorize a handoff |
+| `price_above_ceiling` | Observed price exceeds the configured maximum |
+
+After the official page opens, manually handle any queue, CAPTCHA, login, cart, quantity, checkout, and payment step. Do not add scripts that take over from the handoff.
+
+## Migrations
+
+Before applying migrations to retained operator state:
+
+1. Stop tracker and alert consumers.
+2. Confirm `DATABASE_URL` points to the intended database.
+3. Take a backup.
+4. Run `make migrate-status`.
+5. Run `make migrate`.
+6. Restart processes and inspect `spotter-cli status`.
+
+Do not run `make migrate-down` as a routine recovery step. Operational migrations intentionally preserve state on down paths, and destructive rollback requires explicit approval.
+
+Migration `00003` requires a maintenance window because it validates event history and changes delivery ordering under exclusive locks. Follow its in-file notes before applying it to a database that already contains retained events.
+
+## Live Canaries
+
+Pokemon Center, one explicit SKU:
+
+```sh
+POKEMONCENTER_US_SKU=<sku> \
+  go run ./scripts/canaries/tracker-pokemoncenter-us
+```
+
+Target, configured allowlist:
+
+```sh
+go run ./scripts/canaries/tracker-target
+```
+
+Canaries are read-only and operator-invoked. A typed Pokemon Center challenge failure is a valid fail-closed result. It is not an out-of-stock result and does not justify challenge bypass.
+
+## Retention And Recovery
+
+The intended observation-retention window is 30 days, but automated pruning is not implemented. Monitor database growth manually and do not claim enforced expiry until a tested retention command lands.
+
+There is no installed service manager or documented automated restore yet. Keep database backups and treat unattended restart plus retention as open roadmap work.

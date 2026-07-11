@@ -50,3 +50,24 @@ func TestSchedulerPropagatesDefaultIntervalToFetcher(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestSchedulerDoesNotFetchWhenPersistedScheduleIsUnavailable(t *testing.T) {
+	db := openDB(t)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	fetcher := &intervalCaptureFetcher{seen: make(chan time.Duration, 1)}
+	pool := proxy.NewDirectPool(time.Second)
+	t.Cleanup(func() { _ = pool.Close() })
+	scheduler := &Scheduler{DB: db, Pool: pool, Fetcher: fetcher, Interval: 5 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := scheduler.Run(ctx, []SKU{{ID: 1}}); err == nil {
+		t.Fatal("scheduler returned without the canceled context")
+	}
+	select {
+	case <-fetcher.seen:
+		t.Fatal("scheduler fetched after monitor schedule read failed")
+	default:
+	}
+}

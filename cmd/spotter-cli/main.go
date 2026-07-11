@@ -1,13 +1,13 @@
 // spotter-cli is the operator CLI for spotter.
 //
-// Subcommands (v0.1):
+// Subcommands:
 //
-//   digest     Prints a redacted failure-taxonomy digest for a time window.
-//   classify   Runs the classifier on a single Evidence blob from stdin/json.
-//              Useful for reproducing a triage decision without touching state.
-//
-// More subcommands (triage promote, sku add, retailer disable, ...) land in
-// milestone 6 alongside the full operator surface.
+//	status     Reports monitor health, relay health, and event lag.
+//	sku        Manages the explicit monitoring allowlist.
+//	handoff    Validates an observation and presents its official product link.
+//	digest     Prints a redacted failure-taxonomy digest for a time window.
+//	classify   Runs the classifier on a single Evidence blob from stdin/json.
+//	           Useful for reproducing a triage decision without touching state.
 package main
 
 import (
@@ -34,6 +34,21 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "status":
+		if err := runStatus(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "status:", err)
+			os.Exit(1)
+		}
+	case "sku":
+		if err := runSKU(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "sku:", err)
+			os.Exit(1)
+		}
+	case "handoff":
+		if err := runHandoff(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "handoff:", err)
+			os.Exit(1)
+		}
 	case "digest":
 		if err := runDigest(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "digest:", err)
@@ -57,18 +72,28 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, `usage: spotter-cli <subcommand> [flags]
 
 subcommands:
-  digest     Print a failure-taxonomy digest for a recent time window.
-             Flags: --since 24h   (default 24h)
-                    --json        (emit JSON instead of a table)
-                    --min-count N (hide buckets with fewer than N attempts)
+	status     Show monitor health, event lag, and durable failures.
+	           Flags: --json
 
-  classify   Read Evidence JSON on stdin and print the classifier's decision.
-             Useful for reproducing a decision without touching DB state.
+	sku        Manage the explicit monitoring allowlist.
+	           Actions: add, list, enable, disable
 
-  help       Print this message.
+	handoff    Validate health, stock, and price, then present the official link.
+	           Flags: --retailer SLUG --sku ID [--open] [--json]
+
+	digest     Print a failure-taxonomy digest for a recent time window.
+	           Flags: --since 24h   (default 24h)
+	                  --json        (emit JSON instead of a table)
+	                  --min-count N (hide buckets with fewer than N attempts)
+
+	classify   Read Evidence JSON on stdin and print the classifier's decision.
+	           Useful for reproducing a decision without touching DB state.
+
+	help       Print this message.
 
 environment:
-  DATABASE_URL — postgres connection string.`)
+	DATABASE_URL  Postgres connection string.
+	SPOTTER_ACTOR Audit actor for state-changing SKU commands.`)
 }
 
 // ---------------------------------------------------------------------------
@@ -136,10 +161,10 @@ func runDigest(args []string) error {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{
-			"window":  since.String(),
-			"start":   windowStart.UTC().Format(time.RFC3339),
+			"window":         since.String(),
+			"start":          windowStart.UTC().Format(time.RFC3339),
 			"total_failures": total,
-			"buckets": out,
+			"buckets":        out,
 		})
 	}
 
@@ -234,16 +259,19 @@ func runClassify(args []string) error {
 // ---------------------------------------------------------------------------
 
 func openDB() (*sql.DB, error) {
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
-		dsn = "postgres:///spotter_dev?host=/tmp"
+		return nil, errors.New("DATABASE_URL is required for database-backed commands")
 	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("database configuration is invalid")
 	}
-	if err := db.Ping(); err != nil {
-		return nil, err
+	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
+		return nil, errors.New("database is unavailable")
 	}
 	return db, nil
 }

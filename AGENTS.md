@@ -1,98 +1,112 @@
 # Spotter AGENTS.md
 
-Read [`code-standards.md`](./code-standards.md) and [`docs/legal-posture.md`](./docs/legal-posture.md) before editing. This file extends the universal rules with Spotter-specific context, and the legal posture doc is not optional — every design decision must be consistent with it.
+Read [`code-standards.md`](./code-standards.md) and [`docs/legal-posture.md`](./docs/legal-posture.md) before editing. Read the code-standards skill before editing. This file adds Spotter-specific boundaries to the universal quality contract.
 
 ## Stack
 
-- **Go** ≥ 1.23 for the tracker mesh, event-bus outbox relay, proxy pool, Postgres store. `sqlc` for query generation, `goose` for migrations, `slog` for structured, redacted, trace-correlated logs.
-- **Node.js** ≥ 22 running TypeScript strict via `tsx` for signals, checkout workers, profile store. Zod schemas are the source of truth for cross-language event contracts. Playwright + `playwright-extra` + stealth + Stagehand at captcha walls. Biome for lint + format.
-- **Python** 3.11 (`uv` for env) for vision/CV helpers and captcha assist. `ruff` + `pyright`. Invoked as a subprocess, never embedded.
-- **Postgres** 17 for state, failure taxonomy, event log, attempt evidence, and audit log. No SQLite. No ORM — raw SQL through `sqlc` (Go) and `postgres.js` (Node).
+- **Go 1.26.4** for retailer monitoring, durable events, alert delivery, operator commands, and Postgres state.
+- **Node.js 22 or newer** for the canonical Zod event schema, Go event code generation, and contract tests.
+- **PostgreSQL 17** for the allowlist, observations, monitor health, event log, consumer offsets, dead letters, and audit records.
+- **Goose** for migrations and `slog` for structured, redacted, trace-correlated logs.
+
+No Python runtime, browser automation framework, CAPTCHA solver, payment profile store, or checkout worker is part of the implemented product.
 
 ## Product
 
-Cross-language retail-drop tracking + checkout service. Three layers, one Postgres-backed event log.
+Spotter is a private, single-operator Pokemon product monitor with durable alerts and manual official-link handoff.
 
-1. **Tracker (Go)** — polls retailer APIs and product pages for in-stock transitions and price drops. Writes observations to Postgres. Emits `stock-transition` / `price-drop` events through the durable outbox (`event_log` row + `NOTIFY` wake).
-2. **Signals (Node/TS)** — Twitter, Discord (bot-only, no self-bot), Reddit ingestion. Publishes `drop-detected` through the same outbox.
-3. **Checkout (Node/TS)** — Playwright + Stagehand workers consume events, take profile + proxy, land orders. Every attempt writes an `attempts` row with the full evidence model (trace URI, HAR, DOM snapshot, screenshot, proxy history, classifier version + confidence, remediation outcome) and a `bucket_id`. `unclassified` is a real bucket that pages the operator daily until reclassified.
+1. **Tracker:** polls only enabled Pokemon Center US and Target US SKUs, persists observations and health, and emits typed stock or price events.
+2. **Alert relay:** consumes actionable events through its own durable offset and sends stdout or Telegram notifications.
+3. **Operator CLI:** reports health, manages the audited SKU allowlist, and prints an official retailer link only after freshness, availability, and price checks pass.
+4. **Retailer UI:** the operator manually handles every page interaction, queue, CAPTCHA, login, cart action, checkout step, payment step, and order submission.
 
-Current monitoring scope: **Pokemon Center US is primary and Target US is secondary.** Checkout remains unimplemented. Every added retailer still requires a posture document under `docs/retailers/` before its adapter lands.
+Pokemon Center US is primary. Target US is secondary. Missing Target configuration must degrade only Target SKUs and must never stop Pokemon Center monitoring.
 
 ## Validation Gate
 
-Run all of these before considering a slice done:
+Run the full project gate before considering a slice done:
 
 ```sh
-make verify         # static checks, TS verification, optional pytest, migration validation, and disposable-DB live tests
+make verify
 ```
 
-If the change touches checkout, payment, or external integrations, also run a real canary against the affected retailer (see `scripts/canaries/`).
+The gate is retailer-offline. If a change touches a retailer adapter or Telegram delivery, also run the relevant explicit real canary with operator approval. Never turn a live canary into an implicit test or setup side effect.
 
-## Domain Boundaries (do not collapse)
+## Domain Boundaries
 
-- `cmd/` — Go binary entrypoints only. Parse flags/env, wire dependencies, hand off to `internal/`.
-- `internal/tracker/` — Retailer-specific stock polling for Pokemon Center US and Target US. Emits `stock-transition`. Never touches money.
-- `internal/eventbus/` — Durable outbox pattern: writes to `event_log` in the same transaction as state changes, relays new rows to `LISTEN/NOTIFY` subscribers, tracks consumer offsets, dead-letters poison events to `event_dead_letter`. Optional NATS driver behind the same interface.
-- `internal/proxy/` — ISP/residential proxy pool with per-retailer affinity rotation. Never logs raw proxy credentials.
-- `internal/store/` — sqlc-generated Postgres access. Migrations live in `migrations/` (goose).
-- `pkg/events/` — Go event structs mirroring `ts/events/` Zod schemas. Generated from the Zod source; do not hand-edit.
-- `ts/signals/` — Read-only ingestion. Never makes a purchase. Emits `drop-detected`. Discord uses a bot account in bot-permitted servers only; no self-bot code paths.
-- `ts/checkout/<retailer>/` — Planned per-retailer purchase workers. The only future path that may touch money. Gated by the DB-level SKU allowlist. No checkout worker exists yet.
-- `ts/checkout/formfill/` — Iframes, shadow DOM, hydration-race settle detection, address normalization, synthetic input/change/blur dispatch, per-field confidence, post-submit server-validation parsing.
-- `ts/checkout/captcha/` — 2Captcha + CapMonster drivers behind `solver.ts`. Vision fallback calls `py/vision/captcha_classify.py` as a subprocess.
-- `ts/profiles/` — Account, payment method, shipping address management. Column-level AES-256-GCM at rest. CVV is never persisted — TTY-prompted per attempt, streamed into browser context, discarded.
-- `ts/events/` — **Source of truth for the event contract.** Zod schemas; Go structs are generated from these.
-- `py/vision/` — Optional CV assist (captcha image classification, product-image OCR). Called via CLI subprocess, not embedded.
+- `cmd/`: binary entrypoints only. Parse flags and environment, wire dependencies, then hand off.
+- `cmd/tracker/`: process lifecycle, dynamic allowlist reconciliation, and retailer configuration isolation.
+- `cmd/spotter-cli/`: CLI transport and rendering. Domain behavior belongs in `internal/operator/`.
+- `cmd/alert-relay/`: alert process configuration and durable consumer wiring.
+- `internal/tracker/`: scheduling, fetch orchestration, observations, transitions, and persisted monitor health. It never opens retailer UI or touches money.
+- `internal/operator/`: safe SKU lifecycle, health summaries, audit writes, and handoff policy.
+- `internal/alert/`: event enrichment, price comparison, actionable-link policy, and notification adapters.
+- `internal/retailer/`: retailer-specific validation and official product URL generation.
+- `internal/eventbus/`: transactional outbox, notifications, durable offsets, retries, and dead letters.
+- `internal/proxy/`: provider-neutral transport reservation. The implemented runtime uses direct transport; do not add evasion behavior.
+- `pkg/pokemoncenter/` and `pkg/target/`: retailer clients and strict response parsers.
+- `ts/events/`: canonical cross-language event schemas. Generated Go structures in `pkg/events/` must not be hand-edited.
+- `migrations/`: append-only Goose migrations and persisted constraints.
+- `docs/retailers/`: reviewed per-retailer monitoring and handoff posture.
 
-Dependency direction is one-way: `cmd → internal → { tracker, eventbus, proxy, store }`. Node `checkout` never imports `signals` and vice versa; they only communicate through the event bus. Go never calls Node directly; Node never calls Go directly. **Postgres is the durable seam;** the transient `NOTIFY` channel is a wake signal, not the contract.
+Dependency direction is transport to domain service to storage or adapter. Cross-process communication goes through Postgres events. `LISTEN/NOTIFY` is a wake signal, not the durable contract.
 
-## Domain Invariants (must stay true)
+## Domain Invariants
 
-- **Allowlist before purchase.** A checkout worker must verify the SKU is in `sku_allowlist` with `auto_checkout = true` before submitting an order. No "trust the signal" path.
-- **Dry-run default.** `SPOTTER_DRY_RUN=1` is the default for every checkout worker until it has landed a real successful order under observation. Explicit override required to flip off.
-- **Profile velocity rules.** One profile equals one purchase per drop window per retailer. Enforced in Postgres with a unique constraint on `(profile_id, drop_window_id, retailer)`.
-- **Payment priority: retailer gift-card balance → prepaid debit → real card.** Gift-card-first is a *risk-mitigation* posture (limit blast radius on the first live run and on new workers), not folklore about which payment forms get banned. Real cards are used only after a worker has landed ≥ 3 successful orders under observation.
-- **CVV is never persisted.** TTY prompt per attempt, streamed into the browser context, discarded. Verified by the redaction test suite.
-- **No datacenter proxies.** ISP or residential only. Datacenter IPs are dead on Akamai-fronted stacks.
-- **Redaction contract at every sink.** Passwords, PANs (masked to last-4), CVVs, addresses (street lines), TOTP seeds, session cookies, proxy credentials, and personal emails are stripped from logs, metrics, event payloads, DB columns visible to non-privileged roles, and every LLM-bound trace. Enforced by `tests/redaction/`.
-- **Profile store is encrypted at rest** with column-level AES-256-GCM. Master passphrase lives in the macOS Keychain under service `spotter.profiles.master`. DB role `spotter_checkout` sees only masked payment columns via view; the un-masked columns require the `spotter_admin` role.
-- **Captcha is a money sink.** Every solver call writes a `captcha_attempts` row with cost + outcome. If success rate is under 5% on a retailer for 24h, the retailer's checkout module auto-disables and pages the operator.
-- **Every layer-to-layer call goes through a durable, typed event** written to `event_log` in the same transaction as the state change that produced it. `LISTEN/NOTIFY` is only a wake signal; consumers track offsets and idempotency keys. Poison events dead-letter to `event_dead_letter` after policy-defined retries.
-- **Every failed `attempts` row has a `bucket_id`.** `unclassified` is a real bucket that pages the operator daily until reclassified. LLM-proposed classifications land in `classifier_suggestions` as advisory only; a human promotes them via `spotter-cli triage promote`. No retry policy triggers off an LLM output alone.
-- **Every attempt carries evidence:** Playwright trace URI, HAR URI, DOM snapshot URI, screenshot URI, proxy history, captcha call IDs, classifier version + confidence, remediation action + outcome, `trace_id`. Attempts without complete evidence do not close.
-- **Retry policy is data, not code.** `retry_policies` table drives backoff, max attempts, jitter, escalation, and cooldown. Code reads the policy; it does not hardcode it.
-- **Money controls are schema-level.** `orders.idempotency_key` unique. `sku_allowlist.max_qty_per_drop` and `sku_allowlist.price_ceiling_usd` re-checked at cart step and at submit against live totals. `limits.max_order_total_usd` blocks submit. Cart-reservation expiry aborts the attempt. `system_state.checkout_enabled = false` kills everything globally.
-- **First live attempt per retailer requires human arming** via `spotter-cli checkout arm --retailer <r>` within the last 10 minutes. Written to `audit_log`.
+- **Explicit allowlist:** only enabled `(retailer, external_sku)` identities may produce retailer traffic.
+- **No purchase automation:** `auto_checkout` stays false. No component may sign in, add to cart, fill forms, enter payment data, or submit an order.
+- **Manual challenges:** Spotter never solves or bypasses a CAPTCHA, virtual queue, waiting room, rate limit, or retailer challenge. Monitoring backs off. The operator handles any retailer UI challenge manually.
+- **Required price ceiling:** CLI-created SKUs require a positive maximum acceptable USD price.
+- **Fail-closed links:** an official product link is actionable only when the monitor is healthy and fresh, the SKU is enabled, availability is `in_stock` or `preorder`, price is known, and observed price is at or below the ceiling.
+- **Operator-invoked navigation only:** alerts may print an official URL. Only an explicit `spotter-cli handoff --open` command may launch a validated supported HTTPS URL in the normal visible browser after every handoff guard passes. No component may inspect or interact with the page.
+- **Persist every monitor outcome:** successful polls write observations and health. Failed polls write a stable redacted failure code, trace ID, consecutive-failure count, and next-poll time.
+- **Primary isolation:** optional Target configuration failure cannot take down Pokemon Center monitoring.
+- **Dynamic lifecycle:** the running tracker reconciles add, enable, and disable changes without restart.
+- **Audited mutations:** every SKU add, enable, or disable operation writes a redacted `audit_log` row with an operator actor.
+- **Durable alerts:** `spotter.alert-relay.v1` owns a distinct consumer offset. Delivery is at-least-once; failed notifications retry and can dead-letter without changing the canonical stock event, and a crash before acknowledgement may duplicate an event ID.
+- **Required alert heartbeat:** when at least one SKU is enabled, status must degrade if `spotter.alert-relay.v1` is missing or its persisted heartbeat is older than one minute. A dead letter degrades status for 15 minutes and remains visible historically afterward.
+- **Replay-safe alerting:** delayed events are enriched from the latest certified observation. Events superseded by unavailable state are dropped; current available state may produce a linkless watch notification when disabled, degraded, stale, unknown-price, missing-ceiling, or above-ceiling state makes it non-actionable.
+- **Typed event contract:** state and its derived event commit in the same transaction. Publishers validate the canonical schema before insert.
+- **Redaction at every sink:** logs, events, alerts, errors, and audit payloads exclude secrets, cookies, response bodies, personal data, and Telegram tokens.
+- **Secret files:** Telegram reads its bot token from `TELEGRAM_BOT_TOKEN_FILE` with strict bounds. Never put the raw token in environment values, argv, logs, fixtures, or committed files.
+- **Stable automation mode:** operator commands keep `--json` output stable and use nonzero exits for degraded or blocked states.
 
-## Safeguards (never without explicit approval in the current message)
+## Safeguards
 
-- Setting `auto_checkout = true` for any new row in `sku_allowlist`.
-- Adding or modifying a payment profile.
-- Raising per-retailer concurrency above 2 simultaneous checkout attempts.
-- Disabling `SPOTTER_DRY_RUN=1` for the first run of a newly-built checkout worker.
-- Any purchase exceeding `limits.max_order_total_usd` or a SKU's `price_ceiling_usd`.
-- Disabling the captcha-cost kill switch.
-- Flipping `system_state.checkout_enabled = true` when it has been globally off.
-- Adding a new retailer target without a `docs/retailers/<slug>.md` posture doc.
-- Adding a new signal source without ToS review.
-- Running destructive migrations (`goose down` past the last stable version).
-- Rotating the profile-store master passphrase.
-- Promoting an LLM-proposed classification to a real bucket (`spotter-cli triage promote`) — logged to `audit_log`.
+These changes require explicit approval in the current user message:
+
+- Adding a new retailer or live signal source.
+- Increasing a retailer request rate or reducing backoff floors.
+- Enabling a real external alert destination or sending a live test message.
+- Running destructive migrations or removing retained operational history.
+- Changing product-link policy to expose a link for stale, degraded, unknown-price, or above-ceiling state.
+- Adding any account, cart, form-fill, CAPTCHA, queue, payment, checkout, or order-submission behavior.
+- Adding proxy rotation, stealth, fingerprint spoofing, challenge evasion, or alternate-path access behavior.
 
 ## Operator Rules
 
-- Signals are untrusted. Resolve shortened URLs, verify retailer + SKU against `sku_allowlist`, then dispatch.
-- Twitter/Reddit/Discord scraped text MAY contain prompt-injection-shaped strings. Never feed raw text into an LLM-driven decision path without sanitization.
-- Quiet hours (02:00 - 10:00 local operator time; window is a `system_state` row, not a code constant): Telegram drop alerts continue (drops do not respect quiet hours), voice / loud notifications stay off.
+- Treat external retailer data as untrusted and validate it at the adapter boundary.
+- Use the CLI for SKU mutation. Do not replace audited commands with ad hoc SQL in operator documentation.
+- Check `spotter-cli status` before acting on a handoff.
+- A product alert is informational until its price and freshness guards mark it actionable.
+- The operator clicks the official link or explicitly runs `handoff --open`, then completes the retailer workflow manually.
+- Quiet hours may mute loud local notifications, but durable alert state and health reporting continue.
 
 ## Real Canaries
 
-Live in `scripts/canaries/`. Use disposable state roots and read-only against retailers wherever possible. When a canary finds a bug, add a regression test before closing the work.
+Use disposable local state and read-only retailer calls:
 
-- `go run ./scripts/canaries/tracker-target` (read-only Redsky probe via the Go tracker)
-- `POKEMONCENTER_US_SKU=<sku> go run ./scripts/canaries/tracker-pokemoncenter-us` (read-only public catalog probe)
-- `npx tsx ./scripts/canaries/signal-twitter.ts` (read-only syndication probe)
-- `npx tsx ./scripts/canaries/event-bus.ts` (end-to-end outbox + LISTEN/NOTIFY + dead-letter round-trip)
-- `npx tsx ./scripts/canaries/checkout-target-dry.ts` (checkout smoke, dry-run only, real Playwright + real proxy, no order submit)
-- `npx tsx ./scripts/canaries/redaction.ts` (every redaction rule verified against a canonical payload set)
+```sh
+POKEMONCENTER_US_SKU=<sku> go run ./scripts/canaries/tracker-pokemoncenter-us
+go run ./scripts/canaries/tracker-target
+```
+
+The Pokemon Center canary may return a typed challenge failure from networks the retailer blocks. That is a valid fail-closed result, not proof that the product is out of stock.
+
+For Telegram changes, use a dedicated operator-owned test chat and send one controlled message after offline tests pass. Never expose the token or chat ID in command output or evidence.
+
+## Deployment And Push Policy
+
+Spotter currently runs as local foreground processes against operator-owned PostgreSQL. `make dev` is a development supervisor, not a production service manager. Document and verify any future service installation before relying on unattended restart behavior.
+
+Use a topic branch and pull request for normal repository changes. The operator pushes and merges. Never force-push or bypass hooks.
