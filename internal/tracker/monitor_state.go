@@ -52,14 +52,26 @@ func (s *Scheduler) loadMonitorSchedule(ctx context.Context, skuID int64) (int, 
 	return failures, nextPoll.Time, nil
 }
 
-func recordMonitorSuccess(ctx context.Context, tx *sql.Tx, skuID int64, traceID string, observationID int64) error {
+func recordMonitorSuccess(
+	ctx context.Context,
+	tx *sql.Tx,
+	skuID int64,
+	traceID string,
+	observationID int64,
+	observedPrice *float64,
+	observedStatus string,
+) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO monitor_state (
 		    sku_id, health, last_attempt_at, last_success_at,
 		    last_observation_id, last_failure_code, consecutive_failures,
-		    next_poll_at, last_trace_id, updated_at
+		    next_poll_at, last_trace_id, last_known_price_usd,
+		    last_known_status, updated_at
 		)
-		VALUES ($1, 'healthy', now(), now(), $2, NULL, 0, NULL, $3, now())
+		VALUES (
+		    $1, 'healthy', now(), now(), $2, NULL, 0, NULL, $3, $4,
+		    NULLIF($5, 'unknown'), now()
+		)
 		ON CONFLICT (sku_id) DO UPDATE
 		   SET health = 'healthy',
 		       last_attempt_at = now(),
@@ -69,8 +81,16 @@ func recordMonitorSuccess(ctx context.Context, tx *sql.Tx, skuID int64, traceID 
 		       consecutive_failures = 0,
 		       next_poll_at = NULL,
 		       last_trace_id = EXCLUDED.last_trace_id,
+		       last_known_price_usd = COALESCE(
+		           EXCLUDED.last_known_price_usd,
+		           monitor_state.last_known_price_usd
+		       ),
+		       last_known_status = COALESCE(
+		           EXCLUDED.last_known_status,
+		           monitor_state.last_known_status
+		       ),
 		       updated_at = now()
-	`, skuID, observationID, traceID)
+	`, skuID, observationID, traceID, priceArg(observedPrice), observedStatus)
 	return err
 }
 

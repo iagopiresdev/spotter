@@ -36,6 +36,7 @@ func setOffset(t *testing.T, db *sql.DB, consumerName string, eventID int64) {
 		       failure_count = 0,
 		       failure_first_seen = NULL,
 		       last_failure_code = NULL,
+		       next_retry_at = NULL,
 		       updated_at = now()
 	`, consumerName, eventID); err != nil {
 		t.Fatalf("set offset: %v", err)
@@ -346,7 +347,7 @@ func TestConsumerFailureStateSurvivesRestart(t *testing.T) {
 			Name:            name,
 			DSN:             testDSN(t),
 			DB:              db,
-			PollInterval:    10 * time.Second,
+			PollInterval:    50 * time.Millisecond,
 			PoisonThreshold: 2,
 			Handler: func(context.Context, Row) error {
 				return errors.New("sensitive handler detail")

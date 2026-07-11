@@ -52,10 +52,6 @@ func TestSKULifecycleIsAuditedAndKeepsCheckoutDisabled(t *testing.T) {
 	if !record.Enabled || record.PriceCeilingUSD == nil || *record.PriceCeilingUSD != 59.99 {
 		t.Fatalf("added record = %+v", record)
 	}
-	if record.ProductURL != "https://www.pokemoncenter.com/product/OPERATOR-TEST-100/" {
-		t.Fatalf("product URL = %q", record.ProductURL)
-	}
-
 	var autoCheckout bool
 	if err := db.QueryRow(`SELECT auto_checkout FROM sku_allowlist WHERE id = $1`, record.ID).Scan(&autoCheckout); err != nil {
 		t.Fatalf("read purchase flag: %v", err)
@@ -139,6 +135,9 @@ func TestHandoffAndStatusUsePersistedHealthAndPriceCeiling(t *testing.T) {
 	if !handoff.Ready || handoff.Reason != "ready" {
 		t.Fatalf("handoff = %+v", handoff)
 	}
+	if handoff.ProductURL != "https://www.pokemoncenter.com/product/OPERATOR-TEST-200/" {
+		t.Fatalf("ready handoff product URL = %q", handoff.ProductURL)
+	}
 
 	report, err := store.Status(ctx)
 	if err != nil {
@@ -182,6 +181,7 @@ func TestHandoffAndStatusUsePersistedHealthAndPriceCeiling(t *testing.T) {
 	if handoff.Ready || handoff.Reason != "price_above_ceiling" {
 		t.Fatalf("above-ceiling handoff = %+v", handoff)
 	}
+	assertBlockedHandoffHasNoURL(t, handoff)
 
 	var uncertifiedObservationID int64
 	if err := db.QueryRow(`
@@ -197,6 +197,26 @@ func TestHandoffAndStatusUsePersistedHealthAndPriceCeiling(t *testing.T) {
 	}
 	if handoff.Ready || handoff.Reason != "monitor_observation_stale" {
 		t.Fatalf("uncertified handoff = %+v", handoff)
+	}
+	assertBlockedHandoffHasNoURL(t, handoff)
+	report, err = store.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status uncertified: %v", err)
+	}
+	if report.DegradedSKUs == 0 {
+		t.Fatalf("uncertified observation did not degrade status: %+v", report)
+	}
+	found = false
+	for _, statusSKU := range report.SKUs {
+		if statusSKU.ID == record.ID {
+			found = true
+			if statusSKU.ObservationCertified {
+				t.Fatalf("uncertified observation reported as certified: %+v", statusSKU)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("status omitted SKU with uncertified observation")
 	}
 
 	if _, err := db.Exec(`
@@ -215,6 +235,7 @@ func TestHandoffAndStatusUsePersistedHealthAndPriceCeiling(t *testing.T) {
 	if handoff.Ready || handoff.Reason != "monitor_degraded" {
 		t.Fatalf("degraded handoff = %+v", handoff)
 	}
+	assertBlockedHandoffHasNoURL(t, handoff)
 
 	staleAt := now.Add(-3 * time.Minute)
 	if _, err := db.Exec(`
@@ -236,6 +257,14 @@ func TestHandoffAndStatusUsePersistedHealthAndPriceCeiling(t *testing.T) {
 	}
 	if handoff.Ready || handoff.Reason != "observation_stale" {
 		t.Fatalf("stale handoff = %+v", handoff)
+	}
+	assertBlockedHandoffHasNoURL(t, handoff)
+}
+
+func assertBlockedHandoffHasNoURL(t *testing.T, handoff Handoff) {
+	t.Helper()
+	if handoff.ProductURL != "" {
+		t.Fatalf("blocked handoff exposed product URL %q", handoff.ProductURL)
 	}
 }
 
@@ -268,6 +297,41 @@ func TestAddSKURejectsUnsupportedOrUnboundedInput(t *testing.T) {
 				t.Fatal("invalid input was accepted")
 			}
 		})
+	}
+}
+
+func TestInvalidPersistedProductReferenceDoesNotBreakOperatorRecovery(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	const externalSKU = "invalid/sku"
+	cleanupOperatorSKU(t, db, "pokemoncenter_us", externalSKU)
+
+	if _, err := db.Exec(`
+		INSERT INTO sku_allowlist (
+		    retailer_id, external_sku, label, enabled, auto_checkout,
+		    price_ceiling_usd
+		)
+		SELECT id, $1, 'Invalid persisted product', true, false, 19.99
+		  FROM retailers
+		 WHERE slug = 'pokemoncenter_us'
+	`, externalSKU); err != nil {
+		t.Fatalf("insert invalid persisted SKU: %v", err)
+	}
+
+	store := &Store{DB: db}
+	records, err := store.ListSKUs(context.Background(), "pokemoncenter_us")
+	if err != nil {
+		t.Fatalf("ListSKUs: %v", err)
+	}
+	if len(records) != 1 || records[0].ExternalSKU != externalSKU {
+		t.Fatalf("invalid persisted record was not visible for recovery: %+v", records)
+	}
+	disabled, err := store.SetSKUEnabled(context.Background(), "pokemoncenter_us", externalSKU, false)
+	if err != nil {
+		t.Fatalf("disable invalid persisted record: %v", err)
+	}
+	if disabled.Enabled {
+		t.Fatalf("invalid persisted record remained enabled: %+v", disabled)
 	}
 }
 

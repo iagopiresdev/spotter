@@ -32,9 +32,26 @@ func TestIsStaleUsesIntervalGraceAndFutureSchedule(t *testing.T) {
 			want:        true,
 		},
 		"future retry deadline": {
-			lastAttempt: now.Add(-time.Hour),
+			lastAttempt: now.Add(-10 * time.Minute),
 			nextPoll:    timePointer(now.Add(time.Minute)),
 			interval:    "30s",
+		},
+		"implausible future deadline cannot hide stale state": {
+			lastAttempt: now.Add(-3 * time.Minute),
+			nextPoll:    timePointer(now.Add(365 * 24 * time.Hour)),
+			interval:    "30s",
+			want:        true,
+		},
+		"four sku aggregate cadence remains fresh": {
+			lastAttempt: now.Add(-2*time.Minute - 15*time.Second),
+			nextPoll:    timePointer(now.Add(-15 * time.Second)),
+			interval:    "30s",
+		},
+		"aggregate cadence eventually becomes stale": {
+			lastAttempt: now.Add(-7 * time.Minute),
+			nextPoll:    timePointer(now.Add(-5 * time.Minute)),
+			interval:    "30s",
+			want:        true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

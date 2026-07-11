@@ -44,6 +44,10 @@ func (s *Store) Status(ctx context.Context) (StatusReport, error) {
 			starting = true
 			continue
 		}
+		if !sku.ObservationCertified {
+			report.DegradedSKUs++
+			continue
+		}
 		if monitorIsStale(*sku, now) {
 			sku.Stale = true
 			report.StaleSKUs++
@@ -87,6 +91,7 @@ func (s *Store) consumerStatuses(
 		       consumer.failing_event_id,
 		       consumer.failure_count,
 		       consumer.last_failure_code,
+		       consumer.next_retry_at,
 		       (SELECT COUNT(*)
 		          FROM event_dead_letter AS dead
 		         WHERE dead.consumer_name = consumer.consumer_name),
@@ -107,6 +112,7 @@ func (s *Store) consumerStatuses(
 		var status ConsumerStatus
 		var failingEvent sql.NullInt64
 		var failureCode sql.NullString
+		var nextRetryAt sql.NullTime
 		var lastDeadLetterAt sql.NullTime
 		var updatedAt time.Time
 		if err := rows.Scan(
@@ -117,6 +123,7 @@ func (s *Store) consumerStatuses(
 			&failingEvent,
 			&status.FailureCount,
 			&failureCode,
+			&nextRetryAt,
 			&status.DeadLetters,
 			&lastDeadLetterAt,
 		); err != nil {
@@ -126,6 +133,7 @@ func (s *Store) consumerStatuses(
 			status.FailingEventID = &failingEvent.Int64
 		}
 		status.LastFailureCode = nullableString(failureCode)
+		status.NextRetryAt = nullableTime(nextRetryAt)
 		status.LastDeadLetterAt = nullableTime(lastDeadLetterAt)
 		status.RecentDeadLetter = lastDeadLetterAt.Valid && now.Sub(lastDeadLetterAt.Time) <= deadLetterDegradedFor
 		status.UpdatedAt = &updatedAt

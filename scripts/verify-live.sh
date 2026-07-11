@@ -52,6 +52,8 @@ DB_CREATED=0
 
 # shellcheck source=scripts/verify-live-helpers.sh
 source scripts/verify-live-helpers.sh
+# shellcheck source=scripts/verify-live-migrations.sh
+source scripts/verify-live-migrations.sh
 
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -103,9 +105,7 @@ SELECT '__verify_pre_v3_offset__', id
  WHERE trace_id = '__verify_legacy_retry__';
 SQL
 
-log "migrating and checking event repairs plus retailer monitor seeds"
-GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
-  "$GOOSE_BIN" -dir migrations up >/dev/null
+prepare_migration_regression_state
 retailer_monitors_seeded="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
   "SELECT
        (SELECT rate_limit_hint = '30s'
@@ -126,6 +126,9 @@ retailer_monitors_seeded="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc
 	            AND is_nullable = 'NO'
 	       );")"
 [[ "$retailer_monitors_seeded" == "t" ]] || fail "migration did not seed both retailer monitors"
+
+check_initial_monitor_baseline
+
 legacy_retry_repaired="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
   "SELECT payload_json->>'bucket_slug' = 'retailer_429'
           AND idempotency_key = payload_json->>'idempotency_key'
@@ -161,6 +164,8 @@ legacy_offset_still_fenced="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -t
     WHERE consumer_name = '__verify_pre_v3_offset__';")"
 [[ "$legacy_offset_still_fenced" == "t" ]] \
   || fail "failed legacy offset update changed the offset or its fence"
+
+check_legacy_writer_migration_compatibility
 
 log "checking database rejection of a null non-nullable scalar"
 if psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" >/dev/null 2>&1 <<'SQL'
@@ -270,7 +275,15 @@ SQL
 
 psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \
   "DELETE FROM consumer_offsets WHERE consumer_name = '__verify_pre_v3_offset__';
-   DELETE FROM event_log WHERE trace_id = '__verify_legacy_retry__';" >/dev/null
+   DELETE FROM event_log WHERE trace_id = '__verify_legacy_retry__';
+   DELETE FROM observations
+    WHERE sku_id IN (
+        SELECT id
+          FROM sku_allowlist
+         WHERE external_sku = '__verify_migration_state__'
+    );
+   DELETE FROM sku_allowlist
+    WHERE external_sku = '__verify_migration_state__';" >/dev/null
 
 log "checking an independent database write, read, and delete"
 psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \

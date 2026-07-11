@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -36,6 +37,17 @@ type pokemonCenterRoundTripper func(*http.Request) (*http.Response, error)
 
 func (roundTrip pokemonCenterRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	return roundTrip(request)
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (body *cancelOnCloseBody) Close() error {
+	err := body.ReadCloser.Close()
+	body.cancel()
+	return err
 }
 
 // Fetch serializes all Pokemon Center requests, refreshes the cookie-backed
@@ -90,9 +102,13 @@ func (f *PokemonCenterFetcher) Fetch(ctx context.Context, sku SKU, reservation *
 
 // pacedClient clones the retailer-neutral client instead of mutating it because
 // DirectPool shares the base client with Target. The clone keeps the cookie jar,
-// timeout, redirect policy, and underlying connection pool.
+// redirect policy, underlying connection pool, and post-gate operation timeout.
 func (f *PokemonCenterFetcher) pacedClient(base *http.Client, sku SKU) *http.Client {
 	client := *base
+	networkTimeout := base.Timeout
+	// The base client timeout starts before RoundTrip. Apply it inside the paced
+	// transport so retailer-gate waiting does not consume the network budget.
+	client.Timeout = 0
 	transport := base.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -101,13 +117,32 @@ func (f *PokemonCenterFetcher) pacedClient(base *http.Client, sku SKU) *http.Cli
 		if err := f.waitForTurn(request.Context()); err != nil {
 			return nil, err
 		}
+		var operationCtx context.Context
+		var cancel context.CancelFunc
+		if networkTimeout > 0 {
+			operationCtx, cancel = context.WithTimeout(request.Context(), networkTimeout)
+		} else {
+			operationCtx, cancel = context.WithCancel(request.Context())
+		}
+		pacedRequest := request.Clone(operationCtx)
 		if f.BeforeRequest != nil {
-			if err := f.BeforeRequest(request.Context(), sku); err != nil {
+			if err := f.BeforeRequest(pacedRequest.Context(), sku); err != nil {
+				cancel()
 				return nil, err
 			}
 		}
 		f.markAttempt(sku.PollInterval)
-		return transport.RoundTrip(request)
+		response, err := transport.RoundTrip(pacedRequest)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		if response.Body == nil {
+			cancel()
+			return response, nil
+		}
+		response.Body = &cancelOnCloseBody{ReadCloser: response.Body, cancel: cancel}
+		return response, nil
 	})
 	return &client
 }

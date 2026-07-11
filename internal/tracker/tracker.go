@@ -104,6 +104,12 @@ func (s *Scheduler) Run(ctx context.Context, skus []SKU) error {
 	if maxBackoff <= 0 {
 		maxBackoff = 15 * time.Minute
 	}
+	pokemonCenterSKUCount := 0
+	for _, sku := range skus {
+		if sku.Retailer == "pokemoncenter_us" {
+			pokemonCenterSKUCount++
+		}
+	}
 
 	var wg sync.WaitGroup
 	for _, sku := range skus {
@@ -112,6 +118,7 @@ func (s *Scheduler) Run(ctx context.Context, skus []SKU) error {
 			skuInterval = sku.PollInterval
 		}
 		sku.PollInterval = skuInterval
+		skuCadence := expectedPerSKUCadence(sku, skuInterval, pokemonCenterSKUCount)
 		skuMaxBackoff := maxBackoff
 		if skuMaxBackoff < skuInterval {
 			skuMaxBackoff = skuInterval
@@ -119,14 +126,19 @@ func (s *Scheduler) Run(ctx context.Context, skus []SKU) error {
 		wg.Add(1)
 		go func(sku SKU) {
 			defer wg.Done()
-			s.runOne(ctx, sku, skuInterval, jitter, skuMaxBackoff, log)
+			s.runOne(ctx, sku, skuInterval, skuCadence, jitter, skuMaxBackoff, log)
 		}(sku)
 	}
 	wg.Wait()
 	return ctx.Err()
 }
 
-func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter, maxBackoff time.Duration, log *slog.Logger) {
+func (s *Scheduler) runOne(
+	ctx context.Context,
+	sku SKU,
+	interval, cadence, jitter, maxBackoff time.Duration,
+	log *slog.Logger,
+) {
 	var failures int
 	var persistedNextPoll time.Time
 	for {
@@ -148,7 +160,12 @@ func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter, maxBa
 	}
 	// Stagger initial ticks so N goroutines don't fire at t=0.
 	initial := jitterDuration(0, interval)
-	if persistedWait := time.Until(persistedNextPoll); persistedWait > initial {
+	rawPersistedWait := time.Until(persistedNextPoll)
+	if rawPersistedWait > maximumStartupScheduleWait() {
+		log.Warn("tracker: ignored implausible persisted schedule", "sku_id", sku.ID, "failure_code", "monitor_schedule_invalid")
+	}
+	persistedWait := startupScheduleWait(rawPersistedWait, interval, failures)
+	if persistedWait > initial {
 		initial = persistedWait
 	}
 	select {
@@ -178,7 +195,13 @@ func (s *Scheduler) runOne(ctx context.Context, sku SKU, interval, jitter, maxBa
 			failures = 0
 		}
 		wait := jitterDuration(waitBase, jitter)
-		nextPoll := time.Now().Add(wait)
+		scheduledWait := wait
+		// Pokemon Center pollers wake independently, then wait behind one shared
+		// retailer gate. Persist the expected turn, not only the local wake time.
+		if cadence > scheduledWait {
+			scheduledWait = cadence
+		}
+		nextPoll := time.Now().Add(scheduledWait)
 		if result.TraceID != "" {
 			var stateErr error
 			if err != nil {
@@ -261,6 +284,7 @@ func (s *Scheduler) tick(ctx context.Context, sku SKU, log *slog.Logger) (tickRe
 // recordObservation serializes updates for one SKU and writes the observation
 // and any derived event in one transaction.
 func (s *Scheduler) recordObservation(ctx context.Context, traceID string, sku SKU, obs Observation, proxyID int64) (int64, error) {
+	obs.PriceUSD = normalizedObservedPrice(obs.PriceUSD)
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return 0, err
@@ -287,18 +311,9 @@ func (s *Scheduler) recordObservation(ctx context.Context, traceID string, sku S
 		return 0, fmt.Errorf("lock sku: %w", err)
 	}
 
-	var prevStatus sql.NullString
-	var prevPrice sql.NullFloat64
-	err = tx.QueryRowContext(ctx, `
-			SELECT status, price_usd
-			  FROM observations
-			 WHERE sku_id = $1
-			   AND status <> 'unknown'
-			 ORDER BY id DESC
-		 LIMIT 1
-	`, sku.ID).Scan(&prevStatus, &prevPrice)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("select prev: %w", err)
+	previous, err := loadTransitionState(ctx, tx, sku.ID)
+	if err != nil {
+		return 0, fmt.Errorf("load transition state: %w", err)
 	}
 
 	rawHash := sha256Hex(obs.Raw)
@@ -312,23 +327,28 @@ func (s *Scheduler) recordObservation(ctx context.Context, traceID string, sku S
 		return 0, fmt.Errorf("insert observation: %w", err)
 	}
 
-	prev, prevP := previousObservation(prevStatus, prevPrice)
 	var env *eventbus.Envelope
-	transitionFrom, shouldPublishTransition := stockTransition(prev, obs.Status)
+	transitionFrom, shouldPublishTransition := stockTransition(previous.status, obs.Status)
 	if shouldPublishTransition {
 		built, err := stockTransitionEnvelope(traceID, sku, transitionFrom, obs.Status, obs.PriceUSD, proxyID, obsID)
 		if err != nil {
 			return 0, fmt.Errorf("build stock transition: %w", err)
 		}
 		env = &built
-	} else if priceChanged(prevP, obs.PriceUSD) && actionableStockStatus(obs.Status) {
-		built, err := priceDropEnvelope(traceID, sku, prevP, obs.PriceUSD, obsID)
+	} else if priceBecameAvailable(previous.lastKnownPriceUSD, obs.PriceUSD) && actionableStockStatus(obs.Status) {
+		built, err := priceAvailableEnvelope(traceID, sku, obs.PriceUSD, obsID)
+		if err != nil {
+			return 0, fmt.Errorf("build price available: %w", err)
+		}
+		env = &built
+	} else if priceChanged(previous.lastKnownPriceUSD, obs.PriceUSD) && actionableStockStatus(obs.Status) {
+		built, err := priceDropEnvelope(traceID, sku, previous.lastKnownPriceUSD, obs.PriceUSD, obsID)
 		if err != nil {
 			return 0, fmt.Errorf("build price drop: %w", err)
 		}
 		env = &built
 	}
-	if err := recordMonitorSuccess(ctx, tx, sku.ID, traceID, obsID); err != nil {
+	if err := recordMonitorSuccess(ctx, tx, sku.ID, traceID, obsID, obs.PriceUSD, obs.Status); err != nil {
 		return 0, fmt.Errorf("record monitor success: %w", err)
 	}
 	if env != nil {
@@ -420,42 +440,6 @@ func backoffDuration(base time.Duration, failures int, maximum time.Duration) ti
 		return maximum
 	}
 	return delay
-}
-
-// transitioned decides whether two known observations form a state change.
-// The stockTransition helper owns actionable bootstrap behavior.
-func transitioned(prev, next string) bool {
-	if prev == "" || prev == "unknown" {
-		return false
-	}
-	if next == "" || next == "unknown" {
-		return false
-	}
-	return prev != next
-}
-
-// stockTransition makes an initially actionable SKU visible without treating a
-// first out-of-stock observation as a drop. The event contract represents that
-// bootstrap as unknown -> in_stock/preorder.
-func stockTransition(prev, next string) (string, bool) {
-	if prev == "" || prev == "unknown" {
-		if next == "in_stock" || next == "preorder" {
-			return "unknown", true
-		}
-		return "", false
-	}
-	return prev, transitioned(prev, next)
-}
-
-func priceChanged(prev, next *float64) bool {
-	if prev == nil || next == nil {
-		return false
-	}
-	return *next < *prev
-}
-
-func actionableStockStatus(status string) bool {
-	return status == "in_stock" || status == "preorder"
 }
 
 // isBan classifies whether an error looks like a bot-defense response,

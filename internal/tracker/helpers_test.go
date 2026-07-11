@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -52,6 +53,12 @@ func TestTransitionAndPriceHelpers(t *testing.T) {
 	if priceChanged(nil, &next) {
 		t.Fatal("nil previous price is not a drop")
 	}
+	if !priceBecameAvailable(nil, &next) {
+		t.Fatal("nil to known price must become available")
+	}
+	if priceBecameAvailable(&previous, &next) || priceBecameAvailable(nil, nil) {
+		t.Fatal("price availability must require a missing-to-known transition")
+	}
 	for _, status := range []string{"in_stock", "preorder"} {
 		if !actionableStockStatus(status) {
 			t.Fatalf("status %q was not actionable", status)
@@ -61,6 +68,25 @@ func TestTransitionAndPriceHelpers(t *testing.T) {
 		if actionableStockStatus(status) {
 			t.Fatalf("status %q was actionable", status)
 		}
+	}
+}
+
+func TestNormalizedObservedPriceRejectsInvalidNumbers(t *testing.T) {
+	valid := 0.0
+	if normalizedObservedPrice(&valid) == nil {
+		t.Fatal("zero price was rejected")
+	}
+	for name, value := range map[string]float64{
+		"negative":          -1,
+		"nan":               math.NaN(),
+		"positive infinity": math.Inf(1),
+		"negative infinity": math.Inf(-1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if normalizedObservedPrice(&value) != nil {
+				t.Fatalf("invalid price %v was accepted", value)
+			}
+		})
 	}
 }
 

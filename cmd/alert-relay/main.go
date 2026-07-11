@@ -29,6 +29,9 @@ type config struct {
 	TelegramTokenFile  string
 	TelegramChatID     string
 	TelegramAPIBaseURL string
+	RetryThreshold     int
+	RetryBase          time.Duration
+	RetryMax           time.Duration
 	Stdout             io.Writer
 	Ready              chan<- struct{}
 }
@@ -57,6 +60,9 @@ func configFromEnv(getenv func(string) string) config {
 		Driver:            driver,
 		TelegramTokenFile: strings.TrimSpace(getenv("TELEGRAM_BOT_TOKEN_FILE")),
 		TelegramChatID:    strings.TrimSpace(getenv("TELEGRAM_CHAT_ID")),
+		RetryThreshold:    eventbus.DefaultRetryThreshold,
+		RetryBase:         eventbus.DefaultRetryBase,
+		RetryMax:          eventbus.DefaultRetryMax,
 	}
 }
 
@@ -91,12 +97,15 @@ func run(ctx context.Context, cfg config, log *slog.Logger) error {
 		Notifier: notifier,
 	}
 	consumer := &eventbus.Consumer{
-		Name:    cfg.ConsumerName,
-		DSN:     cfg.DSN,
-		DB:      db,
-		Log:     log,
-		Handler: handler.Handle,
-		Ready:   cfg.Ready,
+		Name:           cfg.ConsumerName,
+		DSN:            cfg.DSN,
+		DB:             db,
+		Log:            log,
+		Handler:        handler.Handle,
+		Ready:          cfg.Ready,
+		RetryThreshold: cfg.RetryThreshold,
+		RetryBase:      cfg.RetryBase,
+		RetryMax:       cfg.RetryMax,
 	}
 	if err := consumer.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err

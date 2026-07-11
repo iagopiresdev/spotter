@@ -103,3 +103,17 @@ test("Pokemon Center US is a canonical retailer", () => {
   };
   assert.equal(SpotterEvent.safeParse(event).success, true);
 });
+
+test("price availability is a canonical actionable event", () => {
+  const event = {
+    ...envelope,
+    idempotency_key: "pokemoncenter-price-available-1",
+    type: "price-available",
+    retailer: "pokemoncenter_us",
+    external_sku: "10-10377-109",
+    price_usd: 26.94,
+    observation_id: 2,
+  };
+  assert.equal(SpotterEvent.safeParse(event).success, true);
+  assert.equal(SpotterEvent.safeParse({ ...event, price_usd: -1 }).success, false);
+});

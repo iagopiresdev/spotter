@@ -83,6 +83,7 @@ export const EventType = z.enum([
   "drop-detected",
   "stock-transition",
   "price-drop",
+  "price-available",
   "checkout-attempt-started",
   "checkout-attempt-succeeded",
   "checkout-attempt-failed",
@@ -138,6 +139,14 @@ const PriceDrop = Envelope.extend({
   external_sku: z.string().min(1),
   from_price_usd: z.number().nonnegative(),
   to_price_usd: z.number().nonnegative(),
+  observation_id: z.number().int().positive(),
+});
+
+const PriceAvailable = Envelope.extend({
+  type: z.literal("price-available"),
+  retailer: RetailerSlug,
+  external_sku: z.string().min(1),
+  price_usd: z.number().nonnegative(),
   observation_id: z.number().int().positive(),
 });
 
@@ -225,6 +234,7 @@ export const SpotterEvent = z.discriminatedUnion("type", [
   DropDetected,
   StockTransition,
   PriceDrop,
+  PriceAvailable,
   CheckoutAttemptStarted,
   CheckoutAttemptSucceeded,
   CheckoutAttemptFailed,
@@ -238,6 +248,7 @@ export const EVENT_SCHEMAS = {
   "drop-detected": DropDetected,
   "stock-transition": StockTransition,
   "price-drop": PriceDrop,
+  "price-available": PriceAvailable,
   "checkout-attempt-started": CheckoutAttemptStarted,
   "checkout-attempt-succeeded": CheckoutAttemptSucceeded,
   "checkout-attempt-failed": CheckoutAttemptFailed,

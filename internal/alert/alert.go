@@ -96,6 +96,15 @@ func (b *Builder) Build(ctx context.Context, row eventbus.Row) (*Message, error)
 		message.ExternalSKU = event.ExternalSku
 		message.ObservedPrice = &event.ToPriceUsd
 		message.ObservationID = event.ObservationId
+	case "price-available":
+		var event events.Event_PriceAvailable
+		if err := json.Unmarshal(row.Payload, &event); err != nil {
+			return nil, codedError("alert_payload_invalid")
+		}
+		message.Retailer = event.Retailer
+		message.ExternalSKU = event.ExternalSku
+		message.ObservedPrice = &event.PriceUsd
+		message.ObservationID = event.ObservationId
 	default:
 		return nil, nil
 	}
@@ -162,7 +171,7 @@ func (b *Builder) enrich(ctx context.Context, message *Message) (bool, error) {
 		return false, codedError("alert_sku_not_found")
 	}
 	if err != nil {
-		return false, codedError("alert_store_unavailable")
+		return false, retryableCodedError("alert_store_unavailable", 0)
 	}
 	if ceiling.Valid {
 		message.PriceCeiling = &ceiling.Float64
@@ -251,12 +260,22 @@ func priceSummary(message Message) string {
 }
 
 type deliveryError struct {
-	code string
+	code       string
+	retryable  bool
+	retryAfter time.Duration
 }
 
 func (e *deliveryError) Error() string       { return "alert delivery failed: " + e.code }
 func (e *deliveryError) FailureCode() string { return e.code }
+func (e *deliveryError) Retryable() bool     { return e.retryable }
+func (e *deliveryError) RetryAfterDuration() time.Duration {
+	return e.retryAfter
+}
 
 func codedError(code string) error {
 	return &deliveryError{code: code}
+}
+
+func retryableCodedError(code string, retryAfter time.Duration) error {
+	return &deliveryError{code: code, retryable: true, retryAfter: retryAfter}
 }

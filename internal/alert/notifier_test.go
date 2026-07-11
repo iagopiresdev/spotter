@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestStdoutNotifierWritesHumanAlert(t *testing.T) {
@@ -179,6 +180,71 @@ func TestTelegramNotifierReturnsRedactedStableErrors(t *testing.T) {
 	}
 }
 
+func TestTelegramNotifierClassifiesRateLimitForDurableRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusTooManyRequests)
+		_, _ = writer.Write([]byte(`{"ok":false,"parameters":{"retry_after":17}}`))
+	}))
+	defer server.Close()
+	notifier, err := NewTelegramNotifier(TelegramConfig{
+		BotToken: "12345:TEST_TOKEN_VALUE",
+		ChatID:   "123",
+		BaseURL:  server.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewTelegramNotifier: %v", err)
+	}
+	err = notifier.Send(context.Background(), Message{EventID: 16})
+	if err == nil || failureCode(t, err) != "telegram_rate_limited" {
+		t.Fatalf("rate limit error = %v", err)
+	}
+	retryable, ok := err.(interface{ Retryable() bool })
+	if !ok || !retryable.Retryable() {
+		t.Fatalf("rate limit error is not retryable: %v", err)
+	}
+	directed, ok := err.(interface{ RetryAfterDuration() time.Duration })
+	if !ok || directed.RetryAfterDuration() != 17*time.Second {
+		t.Fatalf("retry after = %v, want 17s", directed)
+	}
+	if got := telegramRetryAfter(int64((24 * time.Hour) / time.Second)); got != maxTelegramRetryAfter {
+		t.Fatalf("oversized retry after = %s, want %s", got, maxTelegramRetryAfter)
+	}
+}
+
+func TestTelegramNotifierRetriesRecoverableConfigurationStatuses(t *testing.T) {
+	for _, status := range []int{
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusRequestTimeout,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.WriteHeader(status)
+				_, _ = writer.Write([]byte(`{"ok":false}`))
+			}))
+			defer server.Close()
+			notifier, err := NewTelegramNotifier(TelegramConfig{
+				BotToken: "12345:TEST_TOKEN_VALUE",
+				ChatID:   "123",
+				BaseURL:  server.URL,
+			})
+			if err != nil {
+				t.Fatalf("NewTelegramNotifier: %v", err)
+			}
+			err = notifier.Send(context.Background(), Message{EventID: 17})
+			if err == nil || failureCode(t, err) != "telegram_http_rejected" {
+				t.Fatalf("status %d error = %v", status, err)
+			}
+			retryable, ok := err.(interface{ Retryable() bool })
+			if !ok || !retryable.Retryable() {
+				t.Fatalf("status %d is not retryable: %v", status, err)
+			}
+		})
+	}
+}
+
 func TestTelegramNotifierRejectsUnsafeConfiguration(t *testing.T) {
 	for name, config := range map[string]TelegramConfig{
 		"missing token": {ChatID: "123"},
@@ -235,7 +301,7 @@ func TestTelegramNotifierDoesNotFollowRedirects(t *testing.T) {
 		t.Fatalf("NewTelegramNotifier: %v", err)
 	}
 	err = notifier.Send(context.Background(), Message{EventID: 15})
-	if err == nil || failureCode(t, err) != "telegram_http_failed" {
+	if err == nil || failureCode(t, err) != "telegram_http_rejected" {
 		t.Fatalf("redirect error = %v", err)
 	}
 	if redirectTargetCalled.Load() {

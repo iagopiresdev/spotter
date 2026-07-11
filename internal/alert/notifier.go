@@ -21,6 +21,8 @@ const maxTelegramResponseBytes = int64(64 << 10)
 
 const telegramRequestTimeout = 15 * time.Second
 
+const maxTelegramRetryAfter = time.Hour
+
 type Notifier interface {
 	Send(context.Context, Message) error
 }
@@ -51,7 +53,7 @@ func (n *StdoutNotifier) Send(_ context.Context, message Message) error {
 	}
 	_, err := fmt.Fprintln(n.Writer, message.Text())
 	if err != nil {
-		return codedError("alert_stdout_write_failed")
+		return retryableCodedError("alert_stdout_write_failed", 0)
 	}
 	return nil
 }
@@ -132,24 +134,57 @@ func (n *TelegramNotifier) Send(ctx context.Context, message Message) error {
 	request.Header.Set("Content-Type", "application/json")
 	response, err := n.client.Do(request)
 	if err != nil {
-		return codedError("telegram_transport_failed")
+		return retryableCodedError("telegram_transport_failed", 0)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxTelegramResponseBytes+1))
 	if err != nil {
-		return codedError("telegram_response_read_failed")
+		return retryableCodedError("telegram_response_read_failed", 0)
 	}
 	if int64(len(responseBody)) > maxTelegramResponseBytes {
-		return codedError("telegram_response_too_large")
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return codedError("telegram_http_failed")
+		return retryableCodedError("telegram_response_too_large", 0)
 	}
 	var result struct {
-		OK bool `json:"ok"`
+		OK         bool `json:"ok"`
+		Parameters struct {
+			RetryAfter int64 `json:"retry_after"`
+		} `json:"parameters"`
 	}
-	if json.Unmarshal(responseBody, &result) != nil || !result.OK {
-		return codedError("telegram_response_invalid")
+	decodeErr := json.Unmarshal(responseBody, &result)
+	if response.StatusCode == http.StatusTooManyRequests {
+		return retryableCodedError("telegram_rate_limited", telegramRetryAfter(result.Parameters.RetryAfter))
+	}
+	if response.StatusCode >= 500 {
+		return retryableCodedError("telegram_http_failed", 0)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if retryableTelegramStatus(response.StatusCode) {
+			return retryableCodedError("telegram_http_rejected", 0)
+		}
+		return codedError("telegram_http_rejected")
+	}
+	if decodeErr != nil || !result.OK {
+		return retryableCodedError("telegram_response_invalid", 0)
 	}
 	return nil
+}
+
+func retryableTelegramStatus(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func telegramRetryAfter(seconds int64) time.Duration {
+	if seconds <= 0 {
+		return 0
+	}
+	maximumSeconds := int64(maxTelegramRetryAfter / time.Second)
+	if seconds > maximumSeconds {
+		seconds = maximumSeconds
+	}
+	return time.Duration(seconds) * time.Second
 }

@@ -34,7 +34,6 @@ type SKURecord struct {
 	Label                string     `json:"label"`
 	Enabled              bool       `json:"enabled"`
 	PriceCeilingUSD      *float64   `json:"price_ceiling_usd"`
-	ProductURL           string     `json:"product_url,omitempty"`
 	PollInterval         string     `json:"poll_interval"`
 	Health               string     `json:"health"`
 	LastStatus           *string    `json:"last_status"`
@@ -42,6 +41,7 @@ type SKURecord struct {
 	LastObservationAt    *time.Time `json:"last_observation_at"`
 	LatestObservationID  *int64     `json:"latest_observation_id"`
 	MonitorObservationID *int64     `json:"monitor_observation_id"`
+	ObservationCertified bool       `json:"observation_certified"`
 	LastAttemptAt        *time.Time `json:"last_attempt_at"`
 	LastSuccessAt        *time.Time `json:"last_success_at"`
 	LastFailureCode      *string    `json:"last_failure_code"`
@@ -62,7 +62,7 @@ type Handoff struct {
 	Retailer        string   `json:"retailer"`
 	ExternalSKU     string   `json:"external_sku"`
 	Label           string   `json:"label"`
-	ProductURL      string   `json:"product_url"`
+	ProductURL      string   `json:"product_url,omitempty"`
 	Status          *string  `json:"status"`
 	ObservedPrice   *float64 `json:"observed_price_usd"`
 	PriceCeilingUSD *float64 `json:"price_ceiling_usd"`
@@ -78,6 +78,7 @@ type ConsumerStatus struct {
 	FailingEventID   *int64     `json:"failing_event_id"`
 	FailureCount     int        `json:"failure_count"`
 	LastFailureCode  *string    `json:"last_failure_code"`
+	NextRetryAt      *time.Time `json:"next_retry_at"`
 	DeadLetters      int64      `json:"dead_letters"`
 	LastDeadLetterAt *time.Time `json:"last_dead_letter_at"`
 	RecentDeadLetter bool       `json:"recent_dead_letter"`

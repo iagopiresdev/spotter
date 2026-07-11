@@ -16,7 +16,6 @@ func (s *Store) BuildHandoff(ctx context.Context, retailer, externalSKU string) 
 		Retailer:        record.Retailer,
 		ExternalSKU:     record.ExternalSKU,
 		Label:           record.Label,
-		ProductURL:      record.ProductURL,
 		Status:          record.LastStatus,
 		ObservedPrice:   record.LastPriceUSD,
 		PriceCeilingUSD: record.PriceCeilingUSD,
@@ -54,6 +53,10 @@ func (s *Store) BuildHandoff(ctx context.Context, retailer, externalSKU string) 
 	case priceState == priceguard.AboveCeiling:
 		handoff.Reason = "price_above_ceiling"
 	default:
+		handoff.ProductURL, err = productURL(record.Retailer, record.ExternalSKU)
+		if err != nil {
+			return Handoff{}, err
+		}
 		handoff.Ready = true
 		handoff.Reason = "ready"
 	}

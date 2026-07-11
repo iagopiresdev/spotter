@@ -47,6 +47,18 @@ type Event_PriceDrop struct {
 	ObservationId int64 `json:"observation_id"`
 }
 
+type Event_PriceAvailable struct {
+	EventId string `json:"event_id"`
+	TsMs int64 `json:"ts_ms"`
+	TraceId string `json:"trace_id"`
+	IdempotencyKey *string `json:"idempotency_key"`
+	Type string `json:"type"`
+	Retailer string `json:"retailer"`
+	ExternalSku string `json:"external_sku"`
+	PriceUsd float64 `json:"price_usd"`
+	ObservationId int64 `json:"observation_id"`
+}
+
 type Event_CheckoutAttemptStarted struct {
 	EventId string `json:"event_id"`
 	TsMs int64 `json:"ts_ms"`

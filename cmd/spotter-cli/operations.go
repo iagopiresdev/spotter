@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -219,7 +220,11 @@ func runHandoff(args []string) error {
 }
 
 func writeJSON(value any) error {
-	encoder := json.NewEncoder(os.Stdout)
+	return writeJSONTo(os.Stdout, value)
+}
+
+func writeJSONTo(writer io.Writer, value any) error {
+	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(value)
 }

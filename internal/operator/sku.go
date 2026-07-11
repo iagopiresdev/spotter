@@ -51,23 +51,49 @@ func (s *Store) AddSKU(ctx context.Context, input AddSKUInput) (SKURecord, error
 		return SKURecord{}, err
 	}
 
-	var skuID int64
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO sku_allowlist (
-		    retailer_id, external_sku, label, enabled, auto_checkout,
-		    price_ceiling_usd, updated_at
-		)
-		VALUES ($1, $2, $3, true, false, $4, now())
-		ON CONFLICT (retailer_id, external_sku) DO UPDATE
-		   SET label = EXCLUDED.label,
-		       enabled = true,
-		       auto_checkout = false,
-		       price_ceiling_usd = EXCLUDED.price_ceiling_usd,
-		       updated_at = now()
-		RETURNING id
-	`, retailerID, input.ExternalSKU, input.Label, input.PriceCeilingUSD).Scan(&skuID)
+	skuID, wasEnabled, exists, err := lockSKUForUpdate(ctx, tx, retailerID, input.ExternalSKU)
 	if err != nil {
 		return SKURecord{}, err
+	}
+	if !exists {
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO sku_allowlist (
+			    retailer_id, external_sku, label, enabled, auto_checkout,
+			    price_ceiling_usd, updated_at
+			)
+			VALUES ($1, $2, $3, true, false, $4, now())
+			ON CONFLICT (retailer_id, external_sku) DO NOTHING
+			RETURNING id
+		`, retailerID, input.ExternalSKU, input.Label, input.PriceCeilingUSD).Scan(&skuID)
+		if errors.Is(err, sql.ErrNoRows) {
+			skuID, wasEnabled, exists, err = lockSKUForUpdate(ctx, tx, retailerID, input.ExternalSKU)
+			if err != nil {
+				return SKURecord{}, err
+			}
+			if !exists {
+				return SKURecord{}, errors.New("operator: allowlisted SKU disappeared during upsert")
+			}
+		} else if err != nil {
+			return SKURecord{}, err
+		}
+	}
+	if exists {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sku_allowlist
+			   SET label = $2,
+			       enabled = true,
+			       auto_checkout = false,
+			       price_ceiling_usd = $3,
+			       updated_at = now()
+			 WHERE id = $1
+		`, skuID, input.Label, input.PriceCeilingUSD); err != nil {
+			return SKURecord{}, err
+		}
+		if !wasEnabled {
+			if err := resetMonitorLifecycle(ctx, tx, skuID); err != nil {
+				return SKURecord{}, err
+			}
+		}
 	}
 	if err := insertAudit(ctx, tx, s.actor(), "sku.upsert", skuID, map[string]any{
 		"retailer":          input.Retailer,
@@ -86,7 +112,11 @@ func (s *Store) AddSKU(ctx context.Context, input AddSKUInput) (SKURecord, error
 func (s *Store) SetSKUEnabled(ctx context.Context, retailer, externalSKU string, enabled bool) (SKURecord, error) {
 	retailer = strings.TrimSpace(retailer)
 	externalSKU = strings.TrimSpace(externalSKU)
-	if _, err := productURL(retailer, externalSKU); err != nil {
+	validationSKU := retailerValidationSKU(retailer)
+	if enabled {
+		validationSKU = externalSKU
+	}
+	if _, err := productURL(retailer, validationSKU); err != nil {
 		return SKURecord{}, err
 	}
 	if s.DB == nil {
@@ -100,22 +130,34 @@ func (s *Store) SetSKUEnabled(ctx context.Context, retailer, externalSKU string,
 	defer func() { _ = tx.Rollback() }()
 
 	var skuID int64
+	var wasEnabled bool
 	err = tx.QueryRowContext(ctx, `
-		UPDATE sku_allowlist AS sku
-		   SET enabled = $3,
-		       auto_checkout = false,
-		       updated_at = now()
-		  FROM retailers AS retailer
-		 WHERE sku.retailer_id = retailer.id
-		   AND retailer.slug = $1
+		SELECT sku.id, sku.enabled
+		  FROM sku_allowlist AS sku
+		  JOIN retailers AS retailer ON retailer.id = sku.retailer_id
+		 WHERE retailer.slug = $1
 		   AND sku.external_sku = $2
-		RETURNING sku.id
-	`, retailer, externalSKU, enabled).Scan(&skuID)
+		 FOR UPDATE OF sku
+	`, retailer, externalSKU).Scan(&skuID, &wasEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SKURecord{}, &DomainError{Code: "sku_not_found", Message: "retailer and SKU are not allowlisted"}
 	}
 	if err != nil {
 		return SKURecord{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sku_allowlist
+		   SET enabled = $2,
+		       auto_checkout = false,
+		       updated_at = now()
+		 WHERE id = $1
+	`, skuID, enabled); err != nil {
+		return SKURecord{}, err
+	}
+	if enabled && !wasEnabled {
+		if err := resetMonitorLifecycle(ctx, tx, skuID); err != nil {
+			return SKURecord{}, err
+		}
 	}
 	action := "sku.disable"
 	if enabled {
@@ -132,6 +174,48 @@ func (s *Store) SetSKUEnabled(ctx context.Context, retailer, externalSKU string,
 		return SKURecord{}, err
 	}
 	return s.GetSKU(ctx, retailer, externalSKU)
+}
+
+func lockSKUForUpdate(
+	ctx context.Context,
+	tx *sql.Tx,
+	retailerID int64,
+	externalSKU string,
+) (skuID int64, enabled bool, exists bool, err error) {
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, enabled
+		  FROM sku_allowlist
+		 WHERE retailer_id = $1
+		   AND external_sku = $2
+		 FOR UPDATE
+	`, retailerID, externalSKU).Scan(&skuID, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, false, nil
+	}
+	if err != nil {
+		return 0, false, false, err
+	}
+	return skuID, enabled, true, nil
+}
+
+func resetMonitorLifecycle(ctx context.Context, tx *sql.Tx, skuID int64) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO monitor_state (sku_id, health, consecutive_failures, updated_at)
+		VALUES ($1, 'pending', 0, now())
+		ON CONFLICT (sku_id) DO UPDATE
+		   SET health = 'pending',
+		       last_attempt_at = NULL,
+		       last_success_at = NULL,
+		       last_observation_id = NULL,
+		       last_failure_code = NULL,
+		       consecutive_failures = 0,
+		       next_poll_at = NULL,
+		       last_trace_id = NULL,
+		       last_known_price_usd = NULL,
+		       last_known_status = NULL,
+		       updated_at = now()
+	`, skuID)
+	return err
 }
 
 func (s *Store) ListSKUs(ctx context.Context, retailer string) ([]SKURecord, error) {
@@ -206,7 +290,6 @@ func (s *Store) listSKUs(ctx context.Context, retailer, externalSKU string) ([]S
 		if err != nil {
 			return nil, err
 		}
-		record.ProductURL, _ = productURL(record.Retailer, record.ExternalSKU)
 		records = append(records, record)
 	}
 	return records, rows.Err()
@@ -252,6 +335,9 @@ func scanSKU(row rowScanner) (SKURecord, error) {
 	record.LastObservationAt = nullableTime(observationAt)
 	record.LatestObservationID = nullableInt64(latestObservationID)
 	record.MonitorObservationID = nullableInt64(monitorObservationID)
+	record.ObservationCertified = record.LatestObservationID != nil &&
+		record.MonitorObservationID != nil &&
+		*record.LatestObservationID == *record.MonitorObservationID
 	record.LastAttemptAt = nullableTime(attemptAt)
 	record.LastSuccessAt = nullableTime(successAt)
 	record.LastFailureCode = nullableString(failureCode)

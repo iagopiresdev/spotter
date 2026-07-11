@@ -23,8 +23,6 @@ const (
 // offset and invoking the same handler concurrently.
 var ErrConsumerAlreadyRunning = errors.New("eventbus: consumer name is already running")
 
-var errHandlerRetryPending = errors.New("eventbus: handler retry pending")
-
 // Row is one canonical event as read from event_log.
 type Row struct {
 	ID             int64
@@ -60,6 +58,9 @@ type Consumer struct {
 
 	PollInterval    time.Duration
 	PoisonThreshold int
+	RetryThreshold  int
+	RetryBase       time.Duration
+	RetryMax        time.Duration
 	BatchSize       int
 	// Ready receives a best-effort signal after the advisory lock, LISTEN, and
 	// offset row are ready. The send is nonblocking.
@@ -74,6 +75,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	retryConfig := c.handlerRetryConfig(pollInterval, poisonThreshold)
 
 	listener, err := openListener(ctx, c.DSN, c.Name)
 	if err != nil {
@@ -96,9 +98,19 @@ func (c *Consumer) Run(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		drainErr := c.drain(ctx, batchSize, poisonThreshold, log)
-		if errors.Is(drainErr, errHandlerRetryPending) {
-			if err := waitForRetry(ctx, pollInterval); err != nil {
+		drainErr := c.drain(ctx, batchSize, retryConfig, log)
+		var retryPending *handlerRetryPending
+		if errors.As(drainErr, &retryPending) {
+			if err := c.touchHeartbeat(ctx); err != nil {
+				log.Error("eventbus: heartbeat update failed",
+					"consumer", c.Name,
+					"failure_code", "event_store_unavailable")
+			}
+			wait := retryPending.delay
+			if wait > pollInterval {
+				wait = pollInterval
+			}
+			if err := waitForRetry(ctx, wait); err != nil {
 				return err
 			}
 			continue
@@ -175,7 +187,7 @@ func (c *Consumer) config() (time.Duration, int, int, *slog.Logger, error) {
 	return pollInterval, poisonThreshold, batchSize, log, nil
 }
 
-func (c *Consumer) drain(ctx context.Context, batchSize, poisonThreshold int, log *slog.Logger) error {
+func (c *Consumer) drain(ctx context.Context, batchSize int, retryConfig handlerRetryConfig, log *slog.Logger) error {
 	for {
 		lastID, err := c.readOffset(ctx)
 		if err != nil {
@@ -199,9 +211,17 @@ func (c *Consumer) drain(ctx context.Context, batchSize, poisonThreshold int, lo
 				}
 				continue
 			}
+			pendingDelay, err := c.pendingRetryDelay(ctx, row.ID)
+			if err != nil {
+				return err
+			}
+			if pendingDelay > 0 {
+				return &handlerRetryPending{delay: pendingDelay}
+			}
 			if err := c.Handler(ctx, row); err != nil {
 				code := safeFailureCode(err)
-				attempts, deadLettered, persistErr := c.recordFailure(ctx, row.ID, code, poisonThreshold)
+				policy := retryConfig.policy(err)
+				attempts, deadLettered, nextRetryAt, persistErr := c.recordFailure(ctx, row.ID, code, policy)
 				if persistErr != nil {
 					return persistErr
 				}
@@ -212,7 +232,7 @@ func (c *Consumer) drain(ctx context.Context, batchSize, poisonThreshold int, lo
 					"attempts", attempts,
 					"dead_lettered", deadLettered)
 				if !deadLettered {
-					return errHandlerRetryPending
+					return &handlerRetryPending{delay: time.Until(nextRetryAt)}
 				}
 				continue
 			}
@@ -318,6 +338,7 @@ func (c *Consumer) ack(ctx context.Context, eventID int64) error {
 		       failure_count = 0,
 		       failure_first_seen = NULL,
 		       last_failure_code = NULL,
+		       next_retry_at = NULL,
 		       updated_at = now()
 		 WHERE consumer_name = $1
 		   AND last_event_id < $2
@@ -331,10 +352,15 @@ func (c *Consumer) ack(ctx context.Context, eventID int64) error {
 	return tx.Commit()
 }
 
-func (c *Consumer) recordFailure(ctx context.Context, eventID int64, code string, threshold int) (int, bool, error) {
+func (c *Consumer) recordFailure(
+	ctx context.Context,
+	eventID int64,
+	code string,
+	policy handlerFailurePolicy,
+) (int, bool, time.Time, error) {
 	tx, err := c.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -345,7 +371,7 @@ func (c *Consumer) recordFailure(ctx context.Context, eventID int64, code string
 		 WHERE id = $1
 		 FOR UPDATE
 	`, eventID).Scan(&lockedEventID); err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 
 	var lastID int64
@@ -358,10 +384,10 @@ func (c *Consumer) recordFailure(ctx context.Context, eventID int64, code string
 		 WHERE consumer_name = $1
 		 FOR UPDATE
 	`, c.Name).Scan(&lastID, &failingEventID, &failureCount, &firstSeen); err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	if lastID >= eventID {
-		return 0, false, errors.New("eventbus: cannot fail an event behind the committed offset")
+		return 0, false, time.Time{}, errors.New("eventbus: cannot fail an event behind the committed offset")
 	}
 
 	now := time.Now().UTC()
@@ -375,26 +401,28 @@ func (c *Consumer) recordFailure(ctx context.Context, eventID int64, code string
 		firstSeen = sql.NullTime{Time: now, Valid: true}
 	}
 
-	if failureCount < threshold {
+	if failureCount < policy.threshold {
+		nextRetryAt := now.Add(retryBackoff(policy, failureCount))
 		result, err := tx.ExecContext(ctx, `
 			UPDATE consumer_offsets
 			   SET failing_event_id = $2,
 			       failure_count = $3,
 			       failure_first_seen = $4,
 			       last_failure_code = $5,
+			       next_retry_at = $6,
 			       updated_at = now()
 			 WHERE consumer_name = $1
-		`, c.Name, eventID, failureCount, firstSeen.Time, code)
+		`, c.Name, eventID, failureCount, firstSeen.Time, code, nextRetryAt)
 		if err != nil {
-			return 0, false, err
+			return 0, false, time.Time{}, err
 		}
 		if err := requireOneRow(result, "persist consumer failure"); err != nil {
-			return 0, false, err
+			return 0, false, time.Time{}, err
 		}
 		if err := tx.Commit(); err != nil {
-			return 0, false, err
+			return 0, false, time.Time{}, err
 		}
-		return failureCount, false, nil
+		return failureCount, false, nextRetryAt, nil
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -407,10 +435,10 @@ func (c *Consumer) recordFailure(ctx context.Context, eventID int64, code string
 		       first_seen = LEAST(event_dead_letter.first_seen, EXCLUDED.first_seen),
 		       last_seen = now()
 	`, c.Name, eventID, code, failureCount, firstSeen.Time); err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	if err := markProcessed(ctx, tx, c.Name, eventID); err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE consumer_offsets
@@ -420,18 +448,19 @@ func (c *Consumer) recordFailure(ctx context.Context, eventID int64, code string
 		       failure_count = 0,
 		       failure_first_seen = NULL,
 		       last_failure_code = NULL,
+		       next_retry_at = NULL,
 		       updated_at = now()
 		 WHERE consumer_name = $1
 		   AND last_event_id < $2
 	`, c.Name, eventID)
 	if err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	if err := requireOneRow(result, "advance consumer offset after dead letter"); err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
-	return failureCount, true, nil
+	return failureCount, true, time.Time{}, nil
 }

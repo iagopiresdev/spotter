@@ -34,6 +34,11 @@ func TestConfigFromEnvDefaultsToStdout(t *testing.T) {
 	if alertConsumerName != "spotter.alert-relay.v1" {
 		t.Fatalf("consumer name = %q", cfg.ConsumerName)
 	}
+	if cfg.RetryThreshold != eventbus.DefaultRetryThreshold ||
+		cfg.RetryBase != eventbus.DefaultRetryBase ||
+		cfg.RetryMax != eventbus.DefaultRetryMax {
+		t.Fatalf("retry defaults = threshold %d, base %s, max %s", cfg.RetryThreshold, cfg.RetryBase, cfg.RetryMax)
+	}
 }
 
 func TestBuildNotifierRequiresKnownConfiguredDriver(t *testing.T) {
@@ -214,11 +219,14 @@ func TestRunDurablyRetriesStockTransition(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, config{
-			DSN:          dsn,
-			ConsumerName: consumerName,
-			Driver:       "stdout",
-			Stdout:       &output,
-			Ready:        ready,
+			DSN:            dsn,
+			ConsumerName:   consumerName,
+			Driver:         "stdout",
+			Stdout:         &output,
+			Ready:          ready,
+			RetryThreshold: 3,
+			RetryBase:      50 * time.Millisecond,
+			RetryMax:       50 * time.Millisecond,
 		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 	var stopOnce sync.Once

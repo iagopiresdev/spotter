@@ -160,6 +160,121 @@ func TestPokemonCenterFetcherPacesEveryRequestAcrossClients(t *testing.T) {
 	}
 }
 
+func TestPokemonCenterFetcherKeepsNetworkTimeoutAfterGateWait(t *testing.T) {
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/tpci-ecommweb-api/auth/get-public-token":
+			return pokemonCenterResponse(http.StatusOK, `{"role":"CATALOG_BROWSER"}`), nil
+		case "/tpci-ecommweb-api/product/699-85363":
+			return pokemonCenterResponse(http.StatusOK, `{
+				"_code":[{"code":"699-85363"}],
+				"_availability":[{"state":"AVAILABLE"}]
+			}`), nil
+		default:
+			t.Fatalf("unexpected path %s", request.URL.Path)
+			return nil, nil
+		}
+	}))
+	client.Timeout = 15 * time.Millisecond
+	pollInterval := 50 * time.Millisecond
+	fetcher := &PokemonCenterFetcher{UserAgent: "test-agent"}
+
+	started := time.Now()
+	observation, err := fetcher.Fetch(context.Background(), SKU{
+		ExternalID:   "699-85363",
+		PollInterval: pollInterval,
+	}, &proxy.Proxy{HTTPClient: client})
+	if err != nil {
+		t.Fatalf("Fetch after paced wait: %v", err)
+	}
+	if observation.Status != "in_stock" {
+		t.Fatalf("observation status = %q, want in_stock", observation.Status)
+	}
+	if elapsed := time.Since(started); elapsed < pollInterval {
+		t.Fatalf("fetch completed in %s, want at least the %s gate wait", elapsed, pollInterval)
+	}
+}
+
+func TestPokemonCenterFetcherAppliesNetworkTimeoutAfterGateWait(t *testing.T) {
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == "/tpci-ecommweb-api/auth/get-public-token" {
+			return pokemonCenterResponse(http.StatusOK, `{"role":"CATALOG_BROWSER"}`), nil
+		}
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	}))
+	networkTimeout := 20 * time.Millisecond
+	pollInterval := 50 * time.Millisecond
+	client.Timeout = networkTimeout
+	fetcher := &PokemonCenterFetcher{UserAgent: "test-agent"}
+
+	started := time.Now()
+	_, err := fetcher.Fetch(context.Background(), SKU{
+		ExternalID:   "699-85363",
+		PollInterval: pollInterval,
+	}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Fetch error = %v, want deadline exceeded", err)
+	}
+	minimumElapsed := pollInterval + networkTimeout - 10*time.Millisecond
+	if elapsed := time.Since(started); elapsed < minimumElapsed {
+		t.Fatalf("fetch timed out after %s, want gate wait plus network budget of at least %s", elapsed, minimumElapsed)
+	}
+}
+
+func TestPokemonCenterFetcherHonorsCallerContextAtPacingGate(t *testing.T) {
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("canceled gate waiter reached the transport")
+		return nil, nil
+	}))
+	fetcher := &PokemonCenterFetcher{
+		UserAgent:     "test-agent",
+		nextRequestAt: time.Now().Add(time.Hour),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	_, err := fetcher.Fetch(ctx, SKU{
+		ExternalID:   "699-85363",
+		PollInterval: 50 * time.Millisecond,
+	}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Fetch error = %v, want caller deadline", err)
+	}
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Fatalf("canceled gate waiter returned after %s", elapsed)
+	}
+}
+
+func TestPokemonCenterFetcherBoundsAllowlistCheckAfterPacingGate(t *testing.T) {
+	var transportCalls atomic.Int32
+	client := pokemonCenterClient(t, pokemonCenterRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		return nil, errors.New("unexpected transport call")
+	}))
+	client.Timeout = 20 * time.Millisecond
+	fetcher := &PokemonCenterFetcher{
+		UserAgent: "test-agent",
+		BeforeRequest: func(ctx context.Context, _ SKU) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+
+	started := time.Now()
+	_, err := fetcher.Fetch(context.Background(), SKU{ExternalID: "699-85363"}, &proxy.Proxy{HTTPClient: client})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Fetch error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Fatalf("allowlist check returned after %s", elapsed)
+	}
+	if transportCalls.Load() != 0 {
+		t.Fatalf("transport calls = %d, want 0", transportCalls.Load())
+	}
+}
+
 func TestPokemonCenterSessionAppliesRetailerWideBanBackoff(t *testing.T) {
 	fetcher := &PokemonCenterFetcher{}
 	interval := 30 * time.Second
