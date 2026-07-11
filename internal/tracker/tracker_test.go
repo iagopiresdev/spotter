@@ -66,14 +66,7 @@ func seedSKU(t *testing.T, db *sql.DB, extID string, retailerSlugs ...string) SK
 		t.Fatalf("seed sku: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx := context.Background()
-		_, _ = db.ExecContext(ctx, `
-			DELETE FROM event_dead_letter
-			 WHERE event_id IN (SELECT id FROM event_log WHERE payload_json->>'external_sku' = $1)
-		`, extID)
-		_, _ = db.ExecContext(ctx, `DELETE FROM event_log WHERE payload_json->>'external_sku' = $1`, extID)
-		_, _ = db.ExecContext(ctx, `DELETE FROM observations WHERE sku_id = $1`, skuID)
-		_, _ = db.ExecContext(ctx, `DELETE FROM sku_allowlist WHERE id = $1`, skuID)
+		cleanupSeedSKUFixture(t, db, skuID, extID)
 	})
 	return SKU{
 		ID:         skuID,
