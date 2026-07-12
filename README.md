@@ -21,6 +21,7 @@ When a product is available at or below the operator's configured maximum price,
 | Alerts | Implemented | Durable stdout or Telegram delivery for actionable stock and price events, with watch-only alerts for unsafe price states |
 | Handoff | Implemented | Prints or explicitly opens an official retailer link only after health, freshness, availability, and price checks pass |
 | Deployment packaging | Implemented | Digest-pinned nonroot Docker image, fail-closed runtime arming, and intended Render Blueprint; no live deployment is claimed |
+| macOS service management | Implemented | Hardened user LaunchAgents with persistent enable and disable state, versioned releases, rollback, private logs, and persisted-health startup checks |
 | Purchase automation | Not present | Acquisition remains operator-controlled in the normal retailer UI |
 
 The Pokemon Center adapter is not guaranteed to be reachable from every network. A `403`, challenge response, malformed payload, or unknown availability is recorded as degraded monitor health or an unknown observation. It is never converted into an out-of-stock result.
@@ -104,7 +105,7 @@ set +a
 
 `make verify` is the single retailer-offline validation gate. It validates Go and TypeScript, checks generated event contracts and migrations, parses the Render Blueprint against a compact pinned snapshot of Render's official JSON schema, performs deployment policy checks, builds and exercises the packaged `linux/amd64` image, creates a disposable Postgres database, exercises event delivery, process lifecycle state, and tracker startup, then tears everything down. It requires a running Docker daemon but does not contact a retailer, Telegram, or Render.
 
-For accounts, subscriptions, Telegram, PostgreSQL, and shared recovery procedures, see [Production setup](./docs/production-setup.md). For the staged Docker and Render procedure, see [Render deployment](./docs/deployment/render.md).
+For accounts, subscriptions, Telegram, PostgreSQL, and shared recovery procedures, see [Production setup](./docs/production-setup.md). For a local Mac service, see [macOS launchd deployment](./docs/deployment/launchd.md). For the staged hosted procedure, see [Render deployment](./docs/deployment/render.md).
 
 ## Add A Product
 
@@ -145,7 +146,7 @@ make alerts
 
 Use `Ctrl-C` to stop the foreground process. `make dev` is a local supervisor, not an operating-system service manager.
 
-For an intended hosted deployment using the checked-in Dockerfile and Blueprint, follow the [Render deployment guide](./docs/deployment/render.md). Repository configuration and local verification do not prove that any live Render resource exists.
+For a user service on a dedicated Mac, follow the [macOS launchd deployment guide](./docs/deployment/launchd.md). It runs only in the operator's `gui/<uid>` login domain, so it is not a pre-login or logged-out daemon. For an intended hosted deployment using the checked-in Dockerfile and Blueprint, follow the [Render deployment guide](./docs/deployment/render.md). Repository configuration and local verification do not prove that any live Render resource exists.
 
 ## Inspect Health
 
@@ -245,14 +246,17 @@ pkg/target/             Target Redsky client and parser
 ts/events/              Source Zod event contract
 migrations/             Goose migrations and policy seeds
 deploy/render/          Render runtime arming and relay secret entrypoints
+ops/launchd/            Hardened macOS user LaunchAgent templates
 Dockerfile, render.yaml Pinned image and intended Render Blueprint
 scripts/canaries/       Explicit read-only retailer probes
+scripts/launchd/        macOS install, lifecycle, rollback, and verification tools
 docs/                   Runbook, roadmap, and retailer posture records
 ```
 
 ## Documentation
 
 - [Production setup](./docs/production-setup.md)
+- [macOS launchd deployment](./docs/deployment/launchd.md)
 - [Render deployment](./docs/deployment/render.md)
 - [Operator runbook](./docs/agent-runbook.md)
 - [Monitoring roadmap](./docs/IMPLEMENTATION-PLAN.md)
