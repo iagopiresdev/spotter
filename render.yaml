@@ -1,0 +1,69 @@
+previews:
+  generation: 'off'
+
+services:
+  - type: worker
+    name: spotter-tracker
+    runtime: docker
+    branch: main
+    plan: starter
+    region: virginia
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: /usr/local/bin/spotter-service-entrypoint /usr/local/bin/tracker
+    maxShutdownDelaySeconds: 30
+    disk:
+      name: tracker-deploy-guard
+      mountPath: /var/spotter-guard
+      sizeGB: 1
+    envVars:
+      - key: SPOTTER_RUNTIME_ARMED
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: spotter-postgres
+          property: connectionString
+
+  - type: worker
+    name: spotter-alert-relay
+    runtime: docker
+    branch: main
+    plan: starter
+    region: virginia
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: /usr/local/bin/spotter-service-entrypoint /usr/local/bin/spotter-alert-entrypoint
+    maxShutdownDelaySeconds: 30
+    disk:
+      name: relay-deploy-guard
+      mountPath: /var/spotter-guard
+      sizeGB: 1
+    envVars:
+      - key: SPOTTER_RUNTIME_ARMED
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: spotter-postgres
+          property: connectionString
+      - key: SPOTTER_ALERT_DRIVER
+        value: telegram
+      - key: TELEGRAM_BOT_TOKEN_FILE
+        value: /tmp/spotter-telegram-bot-token
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+
+databases:
+  - name: spotter-postgres
+    databaseName: spotter
+    user: spotter
+    plan: basic-256mb
+    region: virginia
+    postgresMajorVersion: '17'
+    diskSizeGB: 1
+    storageAutoscalingEnabled: false
+    connectionPool: none
+    ipAllowList: []
