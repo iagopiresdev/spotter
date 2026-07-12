@@ -364,8 +364,11 @@ func TestConsumersDegradeOnlyForActiveFailuresOrRecentDeadLetters(t *testing.T) 
 func TestStatusRequiresFreshAlertConsumerHeartbeat(t *testing.T) {
 	db := openTestDB(t)
 	t.Cleanup(func() { _ = db.Close() })
+	lockProcessHealthTests(t, db)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	seedFreshProcessRuns(t, db, now)
+	t.Cleanup(func() { clearOperatorProcessRuns(t, db) })
 	consumerName := fmt.Sprintf("test.alert-status.%d", now.UnixNano())
 	externalSKU := "OPERATOR-TEST-300"
 	cleanupOperatorSKU(t, db, "pokemoncenter_us", externalSKU)

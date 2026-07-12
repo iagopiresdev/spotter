@@ -68,7 +68,7 @@ When price is missing, the ceiling is missing, or observed price is above the ce
 
 ## Data And Secrets
 
-The current monitor stores product identifiers, operator labels, stock status, price, timestamps, stable failure codes, trace IDs, event offsets, dead letters, and redacted audit records. It does not need retailer account credentials or payment data.
+The current monitor stores product identifiers, operator labels, stock status, price, timestamps, stable failure codes, trace IDs, event offsets, dead letters, and redacted audit records. It also stores non-secret process instance UUIDs, lifecycle timestamps, stable stop codes, and unclean replacement markers. Status derives observed restart counts from those append-only starts. Spotter does not need retailer account credentials or payment data.
 
 Telegram delivery uses a bot token read from the private file named by `TELEGRAM_BOT_TOKEN_FILE`. The raw token must never appear in `.env`, argv, logs, alerts, tests, committed files, or shared evidence. Telegram requires it in the HTTPS Bot API request path, so the notifier constructs that URL only during send, disables redirects and custom transports, and does not retain a printable token-bearing endpoint. The destination chat ID is configuration, but should still be treated as private operator metadata.
 

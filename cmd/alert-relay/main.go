@@ -18,9 +18,12 @@ import (
 
 	"github.com/iagopiresdev/spotter/internal/alert"
 	"github.com/iagopiresdev/spotter/internal/eventbus"
+	"github.com/iagopiresdev/spotter/internal/processhealth"
 )
 
 const alertConsumerName = alert.ConsumerName
+
+const alertProcessHealthStopTimeout = 3 * time.Second
 
 type config struct {
 	DSN                string
@@ -44,7 +47,7 @@ func main() {
 	cfg := configFromEnv(os.Getenv)
 	cfg.Stdout = os.Stdout
 	if err := run(ctx, cfg, log); err != nil {
-		log.Error("alert relay stopped", "failure_code", "alert_relay_runtime_failed")
+		log.Error("alert relay stopped", "failure_code", relayRuntimeFailureCode(err))
 		os.Exit(1)
 	}
 }
@@ -96,22 +99,119 @@ func run(ctx context.Context, cfg config, log *slog.Logger) error {
 		Builder:  &alert.Builder{DB: db},
 		Notifier: notifier,
 	}
+	consumerReady := make(chan struct{}, 1)
 	consumer := &eventbus.Consumer{
 		Name:           cfg.ConsumerName,
 		DSN:            cfg.DSN,
 		DB:             db,
 		Log:            log,
 		Handler:        handler.Handle,
-		Ready:          cfg.Ready,
+		Ready:          consumerReady,
 		RetryThreshold: cfg.RetryThreshold,
 		RetryBase:      cfg.RetryBase,
 		RetryMax:       cfg.RetryMax,
 	}
-	if err := consumer.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return err
+	consumerCtx, stopConsumer := context.WithCancel(ctx)
+	defer stopConsumer()
+	consumerDone := make(chan error, 1)
+	go func() { consumerDone <- consumer.Run(consumerCtx) }()
+	select {
+	case <-consumerReady:
+	case consumerErr := <-consumerDone:
+		return normalizeConsumerResult(consumerCtx, consumerErr)
+	case <-ctx.Done():
+		stopConsumer()
+		return normalizeConsumerResult(consumerCtx, <-consumerDone)
+	}
+
+	healthCtx, healthCancel := context.WithTimeout(ctx, 10*time.Second)
+	processRun, err := processhealth.Register(healthCtx, db, processhealth.ProcessAlertRelay)
+	healthCancel()
+	if err != nil {
+		stopConsumer()
+		<-consumerDone
+		if ctx.Err() != nil {
+			return nil
+		}
+		return relayError("alert_process_health_unavailable")
+	}
+	log.Info("alert relay process registered",
+		"process", processhealth.ProcessAlertRelay,
+		"instance_id", processRun.InstanceID(),
+	)
+	if cfg.Ready != nil {
+		select {
+		case cfg.Ready <- struct{}{}:
+		default:
+		}
+	}
+
+	runErr := processhealth.Supervise(ctx, processRun.Monitor, func(runCtx context.Context) error {
+		select {
+		case consumerErr := <-consumerDone:
+			return normalizeConsumerResult(consumerCtx, consumerErr)
+		case <-runCtx.Done():
+			stopConsumer()
+			consumerErr := <-consumerDone
+			if normalized := normalizeConsumerResult(consumerCtx, consumerErr); normalized != nil {
+				return normalized
+			}
+			return runCtx.Err()
+		}
+	})
+	stopCode, resultErr := alertProcessOutcome(runErr)
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), alertProcessHealthStopTimeout)
+	stopErr := processRun.Stop(stopCtx, stopCode)
+	stopCancel()
+	if stopErr != nil && !errors.Is(stopErr, processhealth.ErrRunFenced) {
+		log.Error("alert relay shutdown failed", "failure_code", "alert_process_health_stop_failed")
+	}
+	if finalErr := alertShutdownResult(resultErr, stopErr); finalErr != nil {
+		return finalErr
 	}
 	log.Info("alert relay stopped", "consumer", cfg.ConsumerName)
 	return nil
+}
+
+func normalizeConsumerResult(consumerCtx context.Context, err error) error {
+	if err == nil && consumerCtx.Err() == nil {
+		return relayError("alert_consumer_stopped")
+	}
+	if errors.Is(err, context.Canceled) && consumerCtx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func alertShutdownResult(primaryErr, stopErr error) error {
+	if primaryErr != nil {
+		return primaryErr
+	}
+	if stopErr != nil && !errors.Is(stopErr, processhealth.ErrRunFenced) {
+		return relayError("alert_process_health_stop_failed")
+	}
+	return nil
+}
+
+func alertProcessOutcome(runErr error) (string, error) {
+	if errors.Is(runErr, processhealth.ErrHeartbeatUnavailable) {
+		return "alert_relay_process_health_unavailable", relayError("alert_process_health_unavailable")
+	}
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+		return "alert_relay_runtime_failed", runErr
+	}
+	return "alert_relay_stopped", nil
+}
+
+func relayRuntimeFailureCode(err error) string {
+	type failureCoder interface {
+		FailureCode() string
+	}
+	var coded failureCoder
+	if errors.As(err, &coded) {
+		return coded.FailureCode()
+	}
+	return "alert_relay_runtime_failed"
 }
 
 func buildNotifier(cfg config) (alert.Notifier, error) {

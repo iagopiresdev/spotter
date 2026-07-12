@@ -16,6 +16,7 @@ When a product is available at or below the operator's configured maximum price,
 | Pokemon Center US | Primary monitor | Public catalog session, exact-variant parsing, aggregate pacing, `Retry-After`, and defense-response backoff |
 | Target US | Secondary monitor | Read-only Redsky adapter; unavailable Target configuration does not stop Pokemon Center monitoring |
 | Monitor health | Implemented | Per-SKU health plus retailer-wide request deadlines, challenge state, stable failure codes, and freshness are persisted |
+| Process health | Implemented | Tracker and alert relay starts, heartbeats, clean stops, and unclean restart history are persisted |
 | SKU operations | Implemented | Audited add, list, enable, and disable commands with retailer-scoped identity and a required maximum price |
 | Alerts | Implemented | Durable stdout or Telegram delivery for actionable stock and price events, with watch-only alerts for unsafe price states |
 | Handoff | Implemented | Prints or explicitly opens an official retailer link only after health, freshness, availability, and price checks pass |
@@ -32,7 +33,9 @@ flowchart LR
     T --> O[(observations)]
     T --> H[(monitor_state)]
     T --> E[(event_log outbox)]
+    T --> P[(runtime_process_runs)]
     E --> A[alert relay]
+    A --> P
     A --> N[stdout or Telegram]
     N --> U[operator]
     U --> C[spotter-cli handoff]
@@ -42,6 +45,8 @@ flowchart LR
 Each enabled SKU gets a scheduler loop. The tracker reconciles allowlist changes while it is running, so newly added, enabled, or disabled products take effect without a process restart. Pokemon Center requests share one PostgreSQL-backed retailer pacing gate, so adding SKUs or restarting the process does not multiply aggregate request rate. A session advisory lock permits only one tracker process at a time.
 
 Successful observations and derived events commit in one transaction. Poll failures update `monitor_state` with a stable redacted failure code and the next scheduled attempt. Consumers resume from durable offsets; Postgres notifications only reduce latency.
+
+The tracker and alert relay each append a process run after acquiring singleton ownership, then update a database heartbeat every 15 seconds. A replacement run fences an unfinished prior run, and process history remains available across migration rollback and reapply.
 
 The first healthy `in_stock` or `preorder` observation for a newly enabled SKU intentionally emits an `unknown -> available` transition. This makes an already-available product visible immediately; initial out-of-stock and unknown observations remain silent.
 
@@ -55,6 +60,7 @@ The first healthy `in_stock` or `preorder` observation for a newly enabled SKU i
 - **Manual acquisition:** only an explicit `handoff --open` command launches the validated page; Spotter never interacts with retailer UI.
 - **Durable delivery:** alert consumers use persisted offsets, retries, and dead letters.
 - **Single-owner runtime:** a second tracker exits before starting monitor work, and ownership loss stops the active runtime.
+- **Persisted process health:** required runtime starts, heartbeats, stops, and unclean replacements are visible without reconstructing state from logs.
 - **Restart-safe pacing:** Pokemon Center request deadlines and challenge cooldowns survive process restarts.
 - **Audited mutations:** SKU add, enable, and disable operations write redacted audit records.
 
@@ -92,7 +98,7 @@ set -a
 set +a
 ```
 
-`make verify` is retailer-offline. It validates Go and TypeScript, checks generated event contracts and migrations, creates a disposable Postgres database, exercises event delivery and tracker startup, and tears everything down.
+`make verify` is retailer-offline. It validates Go and TypeScript, checks generated event contracts and migrations, creates a disposable Postgres database, exercises event delivery, process lifecycle state, and tracker startup, then tears everything down.
 
 For real deployment, account and subscription costs, Telegram setup, PostgreSQL topology, two-process hosting, backups, upgrades, and launch checks, see [Production setup](./docs/production-setup.md).
 
@@ -142,7 +148,9 @@ go run ./cmd/spotter-cli status
 go run ./cmd/spotter-cli status --json
 ```
 
-Status includes enabled SKUs, latest availability and price, last attempt and success, consecutive failures, stable failure codes, next poll time, retailer request deadlines and challenge state, staleness, consumer lag, consumer heartbeat, and dead letters. When any SKU is enabled, `spotter.alert-relay.v1` is required: a missing heartbeat or one older than one minute makes status degraded. A dead letter degrades status for 15 minutes while remaining visible in the historical count afterward. The command prints the report and returns a nonzero exit status for degraded state.
+Status includes enabled SKUs, latest availability and price, monitor failures and schedules, retailer request state, required process health, consumer lag and heartbeat, and dead letters. Process rows report starts, observed restarts, unclean restart history, the latest start and heartbeat, and a stable stop code. JSON also includes the latest instance ID, stop state and time, and whether the latest start replaced an unfinished run. A restart count is the number of starts after the first recorded start; it does not prove that an operating system service manager performed the restart.
+
+The tracker and alert relay process heartbeats are separate from the `spotter.alert-relay.v1` consumer heartbeat. When any SKU is enabled, a required process that never started, stopped, or has a heartbeat older than one minute makes status degraded. A missing or stale required consumer also degrades status. With no enabled SKUs, top-level status remains `idle`, but the process rows still expose missing, stale, stopped, and historical state. A dead letter degrades status for 15 minutes while remaining visible in the historical count afterward. The command prints the report and returns a nonzero exit status for degraded state.
 
 ## Operator Handoff
 
@@ -224,6 +232,7 @@ internal/tracker/       Schedulers, observations, transitions, monitor health
 internal/operator/      Audited operator state and price-guarded handoff
 internal/alert/         Alert enrichment, price guards, and notifiers
 internal/eventbus/      Transactional outbox, offsets, retries, dead letters
+internal/processhealth/ Persisted runtime starts, heartbeats, and stop state
 internal/retailer/      Official product URL generation
 pkg/pokemoncenter/      Pokemon Center catalog client and parser
 pkg/target/             Target Redsky client and parser

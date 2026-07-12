@@ -320,3 +320,61 @@ check_dynamic_tracker_reconciliation() {
         AND retailer.slug = 'target'
         AND sku.external_sku = '$dynamic_target_sku';" >/dev/null
 }
+
+check_tracker_unclean_restart() {
+  local history_valid
+  local restarted=0
+  local second
+
+  # This check must follow dynamic reconciliation because it expects no SKUs
+  # and intentionally remains the final tracker check before clean shutdown.
+  log "checking forced tracker termination and unclean restart history"
+  kill -KILL "$TRACKER_PID"
+  if wait "$TRACKER_PID"; then
+    fail "force-killed tracker returned success"
+  fi
+  TRACKER_PID=""
+
+  : >"$TRACKER_LOG"
+  TARGET_REDSKY_KEY="" "$TRACKER_BIN" >"$TRACKER_LOG" 2>&1 &
+  TRACKER_PID=$!
+  for ((second = 0; second < BOOT_TIMEOUT_S; second++)); do
+    if grep -q "no skus in allowlist; sleeping until signal" "$TRACKER_LOG"; then
+      restarted=1
+      break
+    fi
+    kill -0 "$TRACKER_PID" 2>/dev/null || break
+    sleep 1
+  done
+  if [[ "$restarted" != "1" ]]; then
+    sed -n '1,160p' "$TRACKER_LOG" >&2
+    fail "tracker did not restart after forced termination"
+  fi
+
+  history_valid="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "WITH ordered AS (
+         SELECT id, stopped_at, stop_code, unclean_restart,
+                row_number() OVER (ORDER BY id DESC) AS newest
+           FROM runtime_process_runs
+          WHERE process_name = 'tracker'
+     )
+     SELECT count(*) = 2
+            AND count(*) FILTER (WHERE unclean_restart) = 1
+            AND bool_and(
+                CASE newest
+                    WHEN 1 THEN stopped_at IS NULL
+                                AND stop_code IS NULL
+                                AND unclean_restart
+                    WHEN 2 THEN stopped_at IS NOT NULL
+                                AND stop_code = 'process_replaced_unclean'
+                                AND NOT unclean_restart
+                    ELSE false
+                END
+            )
+       FROM ordered;")"
+  [[ "$history_valid" == "t" ]] || {
+    psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \
+      "TABLE runtime_process_runs;" >&2
+    fail "tracker restart did not preserve and fence its unclean prior run"
+  }
+}

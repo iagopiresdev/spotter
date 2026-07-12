@@ -19,6 +19,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/iagopiresdev/spotter/internal/eventbus"
+	"github.com/iagopiresdev/spotter/internal/processhealth"
 	"github.com/iagopiresdev/spotter/pkg/events"
 )
 
@@ -171,6 +172,9 @@ func TestRunDurablyRetriesStockTransition(t *testing.T) {
 	if err := db.Ping(); err != nil {
 		t.Fatalf("ping database: %v", err)
 	}
+	lockAlertProcessHealthTests(t, db)
+	clearAlertProcessRuns(t, db)
+	t.Cleanup(func() { clearAlertProcessRuns(t, db) })
 
 	consumerName := "test.alert-relay." + uuid.NewString()
 	externalSKU := "ALERT-RELAY-" + uuid.NewString()
@@ -252,6 +256,18 @@ func TestRunDurablyRetriesStockTransition(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("relay did not become ready")
 	}
+	var activeRuns int
+	if err := db.QueryRow(`
+		SELECT count(*)
+		  FROM runtime_process_runs
+		 WHERE process_name = $1
+		   AND stopped_at IS NULL
+	`, processhealth.ProcessAlertRelay).Scan(&activeRuns); err != nil {
+		t.Fatalf("read ready process run: %v", err)
+	}
+	if activeRuns != 1 {
+		t.Fatalf("active alert relay process runs = %d, want 1", activeRuns)
+	}
 
 	traceID := "trace-alert-relay-" + uuid.NewString()
 	eventID := uuid.NewString()
@@ -314,6 +330,19 @@ func TestRunDurablyRetriesStockTransition(t *testing.T) {
 
 	if err := stopRelay(); err != nil {
 		t.Fatalf("relay shutdown: %v", err)
+	}
+	var stopCode string
+	if err := db.QueryRow(`
+		SELECT stop_code
+		  FROM runtime_process_runs
+		 WHERE process_name = $1
+		 ORDER BY id DESC
+		 LIMIT 1
+	`, processhealth.ProcessAlertRelay).Scan(&stopCode); err != nil {
+		t.Fatalf("read stopped process run: %v", err)
+	}
+	if stopCode != "alert_relay_stopped" {
+		t.Fatalf("alert relay stop code = %q", stopCode)
 	}
 }
 

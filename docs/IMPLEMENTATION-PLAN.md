@@ -36,6 +36,7 @@ CAPTCHAs, queues, login, cart changes, checkout, and payment remain manual opera
 | Monitor state | Implemented | Last attempt, last success, stable failure code, consecutive failures, next poll, trace ID, and freshness |
 | Dynamic allowlist | Implemented | Running tracker reconciles SKU add, enable, and disable changes within five seconds |
 | Process ownership | Implemented | PostgreSQL session locks enforce one tracker and one instance of each durable consumer |
+| Process health | Implemented | Append-only tracker and alert relay runs persist 15-second heartbeats, clean stops, stable failure codes, and unclean replacement history |
 | Operator CLI | Implemented | Health status, audited SKU lifecycle, stable JSON, and guarded official-link handoff |
 | Alert relay | Implemented | Durable stdout or Telegram notifications with price-gated links |
 | Retailer interaction | Manual | Operator opens the official link and handles all retailer UI steps |
@@ -66,6 +67,9 @@ The current release is complete only when all of the following remain true:
 - [x] Retailer request deadlines and challenge failures survive tracker restarts and overlapping process starts.
 - [x] A second tracker exits with a stable failure code while the current owner remains healthy.
 - [x] `spotter-cli status` exposes persisted retailer request deadlines and challenge state.
+- [x] Tracker and alert relay runs persist start, heartbeat, stop, and unclean replacement history.
+- [x] `spotter-cli status` exposes both required process rows, lifecycle counts, latest instance state, and one-minute staleness.
+- [x] Missing, stopped, or stale runtime processes degrade status when a SKU is enabled while an empty allowlist remains `idle`.
 
 ## Operator Commands
 
@@ -91,6 +95,7 @@ Human output supports direct use. JSON is the stable automation contract. Degrad
 | `observations` | Append-only successful normalized observations |
 | `monitor_state` | Current per-SKU health and retry schedule |
 | `retailer_request_state` | Retailer-wide request deadline, challenge failure count, and stable failure code |
+| `runtime_process_runs` | Append-only tracker and alert relay starts, heartbeats, stop state, and unclean replacement history |
 | `event_log` | Canonical typed event stream |
 | `consumer_offsets` | Per-consumer durable position and failure state |
 | `event_dead_letter` | Poison events that exceeded delivery retries |
@@ -103,9 +108,8 @@ Historical experimental tables are not evidence that their associated runtime ex
 ### 1. Unattended Local Runtime
 
 - Add an operator-reviewed launchd service definition for tracker and alert relay.
-- Add process-level heartbeat and restart visibility without duplicating per-SKU state.
 - Document install, start, stop, upgrade, rollback, and log inspection.
-- Verify abrupt process termination and machine reboot recovery.
+- Use persisted process history to verify abrupt process termination and machine reboot recovery.
 
 Ship criterion: after a forced process kill and reboot simulation, monitoring resumes, durable alert offsets continue, any at-least-once duplicate retains the same event ID, and `status` reports the recovery.
 
