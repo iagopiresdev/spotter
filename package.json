@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "biome check ts scripts tests",
-    "test": "tsx --test tests/events/schema.test.ts",
+    "test": "tsx --test tests/events/schema.test.ts tests/deployment/render-manifest.test.ts",
     "codegen-events": "tsx scripts/codegen-events.ts",
     "codegen-events:check": "tsx scripts/codegen-events.ts --check",
     "verify": "npm run lint && npm run typecheck && npm run test && npm run codegen-events:check"
@@ -20,7 +20,9 @@
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
     "@types/node": "^22.7.0",
+    "ajv": "8.20.0",
     "tsx": "^4.19.0",
-    "typescript": "^5.5.4"
+    "typescript": "^5.5.4",
+    "yaml": "2.9.0"
   }
 }

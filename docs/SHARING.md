@@ -93,6 +93,8 @@ Run:
 make verify
 ```
 
+The single gate includes the pinned Render schema and policy checks plus the real Docker image check, including fail-closed runtime arming. It requires a running Docker daemon. This is local repository verification and does not prove that the current Render platform accepts the Blueprint or that a live Render deployment exists.
+
 Then compare README and roadmap claims with the repository. Public material may claim only:
 
 - Allowlisted Pokemon Center and Target monitoring.
@@ -100,8 +102,9 @@ Then compare README and roadmap claims with the repository. Public material may 
 - Audited SKU lifecycle.
 - Price-guarded stdout or Telegram alerts.
 - Operator-invoked official-link handoff to a normal visible browser.
+- Digest-pinned nonroot Docker packaging and a checked-in intended Render topology.
 
-Public material must not claim automated login, cart, form fill, checkout, payment, CAPTCHA solving, queue bypass, stealth, proxy evasion, or order submission.
+Public material must not claim that the Render Blueprint was applied or that live hosted resources exist without separate redacted evidence. It also must not claim automated login, cart, form fill, checkout, payment, CAPTCHA solving, queue bypass, stealth, proxy evasion, or order submission.
 
 ## 9. Review Third-Party Services
 
@@ -109,7 +112,8 @@ Re-check the sharing terms and privacy implications for:
 
 - Each monitored retailer.
 - Telegram Bot API use and screenshots.
-- Any hosting, database, or notification service added later.
+- Render hosting and PostgreSQL configuration.
+- Any other hosting, database, or notification service added later.
 
 Remove third-party names or screenshots when the artifact does not need them.
 

@@ -20,6 +20,7 @@ When a product is available at or below the operator's configured maximum price,
 | SKU operations | Implemented | Audited add, list, enable, and disable commands with retailer-scoped identity and a required maximum price |
 | Alerts | Implemented | Durable stdout or Telegram delivery for actionable stock and price events, with watch-only alerts for unsafe price states |
 | Handoff | Implemented | Prints or explicitly opens an official retailer link only after health, freshness, availability, and price checks pass |
+| Deployment packaging | Implemented | Digest-pinned nonroot Docker image, fail-closed runtime arming, and intended Render Blueprint; no live deployment is claimed |
 | Purchase automation | Not present | Acquisition remains operator-controlled in the normal retailer UI |
 
 The Pokemon Center adapter is not guaranteed to be reachable from every network. A `403`, challenge response, malformed payload, or unknown availability is recorded as degraded monitor health or an unknown observation. It is never converted into an out-of-stock result.
@@ -71,6 +72,7 @@ The first healthy `in_stock` or `preorder` observation for a newly enabled SKU i
 - Go 1.26.4
 - Node.js 22 or newer
 - PostgreSQL 17
+- Docker Desktop or another compatible Docker daemon
 - `make`
 
 On macOS with Homebrew:
@@ -80,6 +82,8 @@ brew install go node postgresql@17
 brew services start postgresql@17
 createdb spotter_dev
 ```
+
+Install and start Docker Desktop, or start another compatible Docker daemon, before running the validation gate.
 
 Install dependencies, configure the local database, apply migrations, and run the complete gate:
 
@@ -98,9 +102,9 @@ set -a
 set +a
 ```
 
-`make verify` is retailer-offline. It validates Go and TypeScript, checks generated event contracts and migrations, creates a disposable Postgres database, exercises event delivery, process lifecycle state, and tracker startup, then tears everything down.
+`make verify` is the single retailer-offline validation gate. It validates Go and TypeScript, checks generated event contracts and migrations, parses the Render Blueprint against a compact pinned snapshot of Render's official JSON schema, performs deployment policy checks, builds and exercises the packaged `linux/amd64` image, creates a disposable Postgres database, exercises event delivery, process lifecycle state, and tracker startup, then tears everything down. It requires a running Docker daemon but does not contact a retailer, Telegram, or Render.
 
-For real deployment, account and subscription costs, Telegram setup, PostgreSQL topology, two-process hosting, backups, upgrades, and launch checks, see [Production setup](./docs/production-setup.md).
+For accounts, subscriptions, Telegram, PostgreSQL, and shared recovery procedures, see [Production setup](./docs/production-setup.md). For the staged Docker and Render procedure, see [Render deployment](./docs/deployment/render.md).
 
 ## Add A Product
 
@@ -140,6 +144,8 @@ make alerts
 ```
 
 Use `Ctrl-C` to stop the foreground process. `make dev` is a local supervisor, not an operating-system service manager.
+
+For an intended hosted deployment using the checked-in Dockerfile and Blueprint, follow the [Render deployment guide](./docs/deployment/render.md). Repository configuration and local verification do not prove that any live Render resource exists.
 
 ## Inspect Health
 
@@ -208,7 +214,7 @@ Do not put the Telegram token itself in `.env`, command arguments, logs, or docu
 | --- | --- |
 | `make migrate` | Apply all Goose migrations |
 | `make migrate-status` | Show database migration state |
-| `make verify` | Run the complete offline validation gate |
+| `make verify` | Run the complete retailer-offline validation gate, including deployment and container checks |
 | `make dev` | Supervise the tracker and durable operator alert relay |
 | `make alerts` | Run only the durable operator alert relay |
 | `POKEMONCENTER_US_SKU=<sku> go run ./scripts/canaries/tracker-pokemoncenter-us` | Probe one Pokemon Center SKU through the real adapter |
@@ -238,6 +244,8 @@ pkg/pokemoncenter/      Pokemon Center catalog client and parser
 pkg/target/             Target Redsky client and parser
 ts/events/              Source Zod event contract
 migrations/             Goose migrations and policy seeds
+deploy/render/          Render runtime arming and relay secret entrypoints
+Dockerfile, render.yaml Pinned image and intended Render Blueprint
 scripts/canaries/       Explicit read-only retailer probes
 docs/                   Runbook, roadmap, and retailer posture records
 ```
@@ -245,6 +253,7 @@ docs/                   Runbook, roadmap, and retailer posture records
 ## Documentation
 
 - [Production setup](./docs/production-setup.md)
+- [Render deployment](./docs/deployment/render.md)
 - [Operator runbook](./docs/agent-runbook.md)
 - [Monitoring roadmap](./docs/IMPLEMENTATION-PLAN.md)
 - [Pokemon Center US posture](./docs/retailers/pokemoncenter_us.md)

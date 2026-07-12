@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run Spotter's complete static, unit, database, and process verification gate.
+description: Run Spotter's complete deployment, container, unit, database, and process verification gate.
 ---
 
 # Verifying Spotter
@@ -11,7 +11,17 @@ description: Run Spotter's complete static, unit, database, and process verifica
 make verify
 ```
 
-This is the repository's complete validation gate. It runs Go vet and tests, TypeScript lint and type checking, Python tests when Python code exists, migration validation, Postgres-backed package tests, and real relay and tracker boot, process registration, and shutdown checks.
+This is the repository's single required validation gate. It runs deployment and real container checks, Go vet and tests, TypeScript lint and type checking, Python tests when Python code exists, migration validation, Postgres-backed package tests, and real relay and tracker boot, process registration, and shutdown checks.
+
+## Deployment Checks
+
+`make verify` includes both deployment phases as required parts of the same gate.
+
+`verify-deployment` uses the repository Node.js toolchain to parse `render.yaml` and validate it against a compact repository-pinned snapshot captured from Render's current official JSON schema. It then checks the pinned Dockerfile shape, nonroot runtime declaration, direct database reference, singleton guard disks, arming and secret-path contracts, shell syntax, and forbidden migration or plaintext-token patterns. The pinned snapshot makes repository verification deterministic; it can lag the platform and does not prove that the current Render platform will accept the Blueprint.
+
+`verify-container` builds the actual `linux/amd64` image, inspects its platform, user, entrypoint, command, and stop signal, runs the packaged CLI and Goose, validates packaged migrations, and exercises both Render entrypoints. It verifies that the common runtime gate holds without starting a service and exits cleanly on `SIGTERM`, then checks the armed tracker and relay paths. The relay tests use a local `root:1000` mode `0640` mount with supplementary group `1000`, require the runtime token copy to be mode `0600`, and verify that an absent token fails closed with a stable code and no configured-path leakage.
+
+`make verify` requires a running Docker daemon. It does not contact Render, a retailer, or Telegram. With an authenticated Render CLI, `make verify-render-live` remains an optional current-platform check before creation or deployment. It invokes `render blueprints validate render.yaml`, is not part of the deterministic repository gate, and does not apply the Blueprint.
 
 ## Disposable Database
 
@@ -25,6 +35,7 @@ Set `KEEP_VERIFY_DB=1` only when debugging a failed run. The generated database 
 - `psql` and `dropdb` on `PATH`.
 - `goose` at `$(go env GOPATH)/bin/goose` or on `PATH`. Run `make setup` to install the pinned version.
 - Node.js 22 or newer and installed dependencies.
+- Docker CLI access to a running compatible daemon.
 
 No retailer traffic occurs. The boot check uses a fresh database with no allowlisted SKU and requires no retailer credentials.
 
