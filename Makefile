@@ -7,7 +7,7 @@ GO_BIN := $(shell go env GOPATH)/bin
 GOOSE ?= $(shell command -v goose 2>/dev/null || printf '%s/goose' "$(GO_BIN)")
 LOAD_ENV = if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
-.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev alerts verify verify-live clean
+.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev alerts verify verify-deployment verify-container verify-render-live verify-live clean
 
 setup:
 	@if [ -f package.json ]; then npm install; else echo "no package.json; skipping npm install"; fi
@@ -63,7 +63,7 @@ alerts:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
 	exec go run $(ALERT_RELAY_CMD)
 
-verify:
+verify: verify-deployment verify-container
 	@go list ./... >/dev/null
 	@go vet ./...
 	@if [ -f package.json ]; then npm run verify; else echo "no ts yet"; fi
@@ -71,6 +71,16 @@ verify:
 	@test -x "$(GOOSE)" || { echo "goose not found; run make setup" >&2; exit 1; }
 	@"$(GOOSE)" -dir migrations validate
 	@$(MAKE) verify-live
+
+verify-deployment:
+	@sh scripts/verify-deployment.sh
+
+verify-container:
+	@sh scripts/verify-container.sh
+
+verify-render-live:
+	@command -v render >/dev/null 2>&1 || { echo "render CLI not found on PATH" >&2; exit 1; }
+	@render blueprints validate render.yaml
 
 verify-live:
 	@GOOSE_BIN="$(GOOSE)" bash scripts/verify-live.sh

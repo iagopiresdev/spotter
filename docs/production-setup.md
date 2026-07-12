@@ -21,6 +21,8 @@ The recommended hosted deployment is:
 
 The two workers must each have exactly one replica. Do not enable horizontal autoscaling. The disks are not application storage. Spotter persists all state in PostgreSQL. They are attached because [Render normally starts a replacement worker before stopping the old worker](https://render.com/docs/deploys), while Spotter uses singleton database locks and rejects a concurrent replacement. A [persistent disk disables Render's zero-downtime overlap](https://render.com/docs/disks), which gives this application the required stop-before-start behavior.
 
+The checked-in Docker and Blueprint procedure is documented in [Render deployment](./deployment/render.md). Repository configuration does not claim that the Blueprint was applied or that any live Render resource exists.
+
 The local Mac path is supported for development, canaries, and attended operation. It is not the recommended unattended path because the repository does not ship launchd service definitions.
 
 ## Accounts, Subscriptions, And Cost
@@ -99,7 +101,7 @@ Local `.env` and `.env.production` files are ignored by Git. Give either file mo
 | `TARGET_STORE_ID` | Tracker | No | Target store context. Defaults to `2069`. Set the intended local store before enabling Target. |
 | `TARGET_USER_AGENT` | Tracker | No | Overrides the built-in Target request user agent. |
 | `SPOTTER_ALERT_DRIVER` | Relay | No | `stdout` by default. Set `telegram` for unattended operator alerts. |
-| `TELEGRAM_BOT_TOKEN_FILE` | Relay | For Telegram | Absolute path to a regular token file with no group or other permission bits. |
+| `TELEGRAM_BOT_TOKEN_FILE` | Relay | For Telegram | Absolute path to the private local file or prepared runtime copy consumed by the relay binary; no group or other permission bits. |
 | `TELEGRAM_CHAT_ID` | Relay | For Telegram | Nonzero numeric destination chat ID. Treat it as private operator metadata. |
 | `SPOTTER_ACTOR` | CLI | For SKU mutations | Redacted operator label written to `audit_log`. Example: `primary-operator`. |
 
@@ -122,13 +124,15 @@ Variables beginning `SPOTTER_DEV_TEST_` are internal test controls and must neve
 
 ### Secret Files
 
-The only production runtime secret file consumed by Spotter is the Telegram bot token file. It must:
+The only production secret file consumed by the relay binary is the Telegram bot token file selected by `TELEGRAM_BOT_TOKEN_FILE`. The local file or prepared runtime copy passed to the binary must:
 
 - Be outside the repository.
 - Be a regular file no larger than 4 KiB.
 - Contain only the bot token, with optional surrounding whitespace.
 - Be readable by the relay user.
-- Have mode `0600` or stricter. Any group or other permission bit makes relay startup fail.
+- Have mode `0600` or stricter. Any group or other permission bit on this binary-consumed file makes relay startup fail.
+
+Render's platform-owned source mount is a separate entrypoint input, not the file path passed to the relay binary. Render can mount `/etc/secrets/telegram-bot-token` as `root:1000` with mode `0640`; the nonroot `spotter` user has supplementary group `1000` so the entrypoint can read it. The entrypoint copies that source to `/tmp/spotter-telegram-bot-token` with mode `0600`, then passes only the private runtime copy to the relay. Do not point `TELEGRAM_BOT_TOKEN_FILE` directly at the Render source mount or relax the binary's permission check.
 
 The PostgreSQL URL and authorized Target key are environment secrets because the current binaries accept them only through environment variables. Use Render's secret environment values and restrict dashboard access. Operator maintenance may also use a private PostgreSQL connection service file for `pg_dump`; that file is described in the backup section.
 
@@ -204,23 +208,15 @@ Do not use `~` in the file path because applications do not perform shell expans
 
 ### Configure Render Telegram Delivery
 
-On the relay service only:
-
-1. Add a Render secret file named `telegram-bot-token` containing only the token. Render exposes secret files under `/etc/secrets/<filename>` as documented in [Environment Variables and Secrets](https://render.com/docs/configure-environment-variables).
-2. Set `TELEGRAM_BOT_TOKEN_FILE=/tmp/spotter-telegram-bot-token`.
-3. Set `TELEGRAM_CHAT_ID` to the numeric private chat ID.
-4. Set `SPOTTER_ALERT_DRIVER=telegram`.
-5. Use the relay start command shown later. It copies the injected file to a mode `0600` ephemeral file before starting Spotter.
-
-The copy is required because Spotter intentionally rejects token files with group or other permission bits, while hosted secret-file modes are controlled by the platform.
+The Blueprint configures the Telegram driver and runtime token path and prompts for the numeric chat ID. It also prompts for a non-secret `SPOTTER_RUNTIME_ARMED` value on each worker; enter exact `0` during initial creation. The token file content cannot live in the Blueprint and must be uploaded manually. Follow the staged secret, migration, arming, and permission procedure in [Render deployment](./deployment/render.md#first-launch). Render documents runtime files under `/etc/secrets/<filename>` in [Environment Variables and Secrets](https://render.com/docs/configure-environment-variables).
 
 ### Rotate A Telegram Token
 
-1. Stop or suspend the relay. The tracker can continue because events remain durable in PostgreSQL.
+1. Stop the local relay. On Render, set the relay's `SPOTTER_RUNTIME_ARMED` value to exact `0` and confirm that it enters the hold state. The tracker can continue because events remain durable in PostgreSQL.
 2. In `@BotFather`, send `/token`, select the bot, and generate a replacement. Telegram documents that this revokes the old token.
 3. Replace the local private file or the Render secret file without logging the value.
 4. Confirm local mode `0600` when applicable.
-5. Start or deploy the relay.
+5. Start the local relay. On Render, set its arming value to exact `1` and deploy that change.
 6. Run `spotter-cli status` and confirm a fresh relay heartbeat with no consumer failure.
 7. Perform a controlled live notification only when the operator is present and expects it.
 
@@ -235,15 +231,18 @@ brew services start postgresql@17
 createdb spotter_dev
 ```
 
+Install and start Docker Desktop, or start another compatible Docker daemon, before running `make verify`.
+
 Confirm versions:
 
 ```sh
 go version
 node --version
 "$(brew --prefix postgresql@17)/bin/postgres" --version
+docker version
 ```
 
-Spotter requires Go 1.26.4, Node.js 22 or newer, and PostgreSQL 17.
+Spotter requires Go 1.26.4, Node.js 22 or newer, PostgreSQL 17, and Docker CLI access to a running compatible daemon.
 
 ### Clone, Configure, Verify, And Build
 
@@ -261,7 +260,7 @@ go build -trimpath -o bin/alert-relay ./cmd/alert-relay
 go build -trimpath -o bin/spotter-cli ./cmd/spotter-cli
 ```
 
-`make verify` is retailer-offline. It validates Go and TypeScript, generated event contracts, migrations, disposable PostgreSQL behavior, event delivery, and tracker lifecycle. Run live canaries separately.
+`make verify` is the single retailer-offline gate. It validates Go and TypeScript, generated event contracts, migrations, disposable PostgreSQL behavior, event delivery, and tracker lifecycle. It also parses `render.yaml` against the repository's compact pinned snapshot of Render's official JSON schema, enforces deployment policy, and builds and exercises the actual `linux/amd64` image. It requires the running Docker daemon but does not contact Render. Run live canaries separately.
 
 ### Run The Two Processes
 
@@ -385,93 +384,9 @@ After the page opens, manually handle the retailer UI. Do not run `--open` in a 
 
 ## Render Deployment
 
-Render [background workers run continuously without an inbound endpoint](https://render.com/docs/background-workers), which matches both Spotter processes.
+Spotter ships a digest-pinned Dockerfile and `render.yaml` for two Docker background workers and PostgreSQL 17. The Blueprint uses one replica per worker, direct private database connections, guard disks, disabled auto deploy, and a non-secret fail-closed runtime arming gate. It intentionally omits automatic migrations and secret file content.
 
-### Create PostgreSQL
-
-1. Create a Render PostgreSQL database in the region closest to both the operator and retailers.
-2. Select PostgreSQL major version `17` explicitly. Render's Blueprint default can change and currently differs, so do not accept an unreviewed default. See the [Blueprint PostgreSQL version field](https://render.com/docs/blueprint-spec).
-3. Select Basic-256mb for the minimum cost or Basic-1gb for more headroom.
-4. Start with 1 GB storage if the dashboard permits it.
-5. Keep the workers in the same Render account and region.
-6. Restrict external access. Render's [connection guide](https://render.com/docs/postgresql-creating-connecting) defaults external access broadly, so replace `0.0.0.0/0` with the operator IP only when external maintenance is needed.
-7. Save the internal **direct** database URL for both workers.
-8. Do not enable or use the port `6432` pool URL.
-
-Apply migrations from the operator Mac before creating or starting the workers.
-
-### Create The Tracker Worker
-
-Configure a paid Native Go background worker:
-
-| Setting | Value |
-| --- | --- |
-| Name | `spotter-tracker` |
-| Repository | Private Spotter repository |
-| Branch | `main` or the reviewed production branch |
-| Instance type | Starter |
-| Instances | `1` |
-| Auto deploy | Off |
-| Build command | `mkdir -p bin && go build -trimpath -o bin/tracker ./cmd/tracker && go build -trimpath -o bin/spotter-cli ./cmd/spotter-cli` |
-| Start command | `exec ./bin/tracker` |
-| Persistent disk | 1 GB mounted at `/var/spotter-guard` |
-
-Set tracker environment values:
-
-```dotenv
-DATABASE_URL=<render-internal-direct-url-on-port-5432>
-POKEMONCENTER_US_USER_AGENT=
-TARGET_REDSKY_KEY=
-TARGET_STORE_ID=2069
-TARGET_USER_AGENT=
-```
-
-Leave Target values empty until authorized access exists. Missing Target configuration must not prevent Pokemon Center monitoring.
-
-### Create The Relay Worker
-
-Configure a second paid Native Go background worker:
-
-| Setting | Value |
-| --- | --- |
-| Name | `spotter-alert-relay` |
-| Repository | Private Spotter repository |
-| Branch | Same reviewed commit as tracker |
-| Instance type | Starter |
-| Instances | `1` |
-| Auto deploy | Off |
-| Build command | `mkdir -p bin && go build -trimpath -o bin/alert-relay ./cmd/alert-relay` |
-| Start command | `install -m 600 /etc/secrets/telegram-bot-token /tmp/spotter-telegram-bot-token && exec ./bin/alert-relay` |
-| Persistent disk | 1 GB mounted at `/var/spotter-guard` |
-
-Set relay environment values:
-
-```dotenv
-DATABASE_URL=<same-render-internal-direct-url-on-port-5432>
-SPOTTER_ALERT_DRIVER=telegram
-TELEGRAM_BOT_TOKEN_FILE=/tmp/spotter-telegram-bot-token
-TELEGRAM_CHAT_ID=<numeric-private-chat-id>
-```
-
-Add the `telegram-bot-token` secret file before the first start. Start the relay before the tracker so durable delivery is ready before the first monitor event.
-
-Render's Native runtime tracks its latest supported stable Go version and [does not support pinning a native runtime version](https://render.com/docs/language-support). Confirm every build log reports Go 1.26.4 or a compatible newer version. Strict runtime pinning requires a repository Dockerfile, which is not implemented yet.
-
-### Add Hourly Health Scheduling
-
-Create an optional Render Cron Job in the same region:
-
-| Setting | Value |
-| --- | --- |
-| Name | `spotter-health` |
-| Schedule | `0 * * * *` |
-| Build command | `mkdir -p bin && go build -trimpath -o bin/spotter-cli ./cmd/spotter-cli` |
-| Command | `./bin/spotter-cli status --json` |
-| Environment | Same internal direct `DATABASE_URL` |
-
-The command exits nonzero for degraded status, so Render can issue a cron failure notification. This is an independent operational alarm, not a third long-running replica. Keep Telegram and Render account email notifications enabled because the relay cannot report its own death.
-
-Without the cron, run status manually at least daily and after every deploy, configuration change, retailer incident, or provider maintenance window.
+Follow [Render deployment](./deployment/render.md) for candidate verification, immutable region and storage review, staged first launch, manual Telegram secret setup, explicit Goose migration, relay-first startup, optional cron, upgrades, rollback, and the hosted launch checklist. The guide does not claim that live resources exist.
 
 ## Headless Handoff
 
@@ -551,78 +466,23 @@ DATABASE_URL=postgres:///spotter_restore_test?host=/tmp ./bin/spotter-cli status
 
 `pg_dump` is not a substitute for provider point-in-time recovery. PostgreSQL warns that restoring a dump executes SQL chosen by the dump source, so restore only trusted Spotter backups. See the PostgreSQL 17 [`pg_dump`](https://www.postgresql.org/docs/17/app-pgdump.html) and [`pg_restore`](https://www.postgresql.org/docs/17/app-pgrestore.html) documentation.
 
-For a real recovery, restore into a new database first, validate migrations and status, then repoint both stopped workers to the new direct URL. Do not overwrite the only live database during an untested restore.
+For a real recovery, restore into a new database first, validate migrations and status, then repoint both application workers while they are held at exact `SPOTTER_RUNTIME_ARMED=0`. Do not overwrite the only live database during an untested restore.
 
-## Upgrade And Rollback
+## Hosted Upgrade, Rollback, And Launch
 
-Keep Render auto deploy disabled. Tracker and relay must run the same reviewed commit, one replica each.
+The exact Render procedures and checklist live in [Render deployment](./deployment/render.md#routine-deploy). Shared safety remains unchanged: verify the exact commit, validate a backup, hold both application workers at exact `SPOTTER_RUNTIME_ARMED=0` before one explicit Goose run, set relay to exact `1` and validate it before tracker, and treat application rollback separately from schema recovery.
 
-Upgrade procedure:
-
-1. Record the current commit SHA and Render deploy IDs.
-2. Run `make verify` on that exact candidate commit.
-3. Take and validate a logical backup.
-4. Suspend both workers.
-5. Confirm no tracker or relay process remains connected.
-6. Run Goose migration status against the production direct URL.
-7. Apply forward migrations.
-8. Manually deploy the exact candidate commit to both workers.
-9. Start the relay, then the tracker.
-10. Run status until it is healthy or intentionally idle.
-11. Run the Pokemon Center canary while attended.
-12. Add or enable SKUs only after the runtime is healthy.
-
-Do not configure a Render pre-deploy migration command. Render runs it while the old worker is still active, but Spotter migrations require consumers and tracker activity to be stopped.
-
-Rollback procedure:
-
-1. Suspend both workers.
-2. Decide whether the current schema is backward compatible with the prior binary.
-3. If compatible, deploy the previously recorded commit to both workers and start relay before tracker.
-4. If incompatible, prefer a reviewed forward-fix migration or restore the pre-upgrade backup into a new database.
-5. Repoint both workers together and validate status before enabling SKUs.
-
-[Render application rollback](https://render.com/docs/rollbacks) restores a prior build but does not roll back PostgreSQL. Do not run `make migrate-down` casually. Some down migrations preserve operational state by design, while early down migrations can remove tables.
-
-## Launch Checklist
-
-- [ ] The repository is private and the operator account has 2FA.
-- [ ] `make verify` passes on the exact production commit.
-- [ ] PostgreSQL major version is 17.
-- [ ] The database is paid, backed up, and in the same region as both workers.
-- [ ] Both workers use the same internal direct port `5432` URL.
-- [ ] No worker uses a port `6432` transaction-pool URL.
-- [ ] External database access is restricted or disabled.
-- [ ] Tracker has one Starter instance and autoscaling is off.
-- [ ] Relay has one Starter instance and autoscaling is off.
-- [ ] Each worker has a 1 GB deployment guard disk.
-- [ ] Auto deploy is off for both workers.
-- [ ] Tracker and relay point to the same reviewed commit.
-- [ ] Telegram bot was created through the verified `@BotFather`.
-- [ ] The operator sent `/start` to the bot.
-- [ ] The numeric private chat ID was verified.
-- [ ] The token is in a private secret file, not `.env` or argv.
-- [ ] Render copies the token to a mode `0600` file before relay startup.
-- [ ] Target is disabled unless an authorized Redsky key exists.
-- [ ] Relay starts before tracker.
-- [ ] `spotter-cli status --json` reaches `healthy` or intentional `idle`.
-- [ ] The Pokemon Center canary was run while attended.
-- [ ] The first Pokemon Center SKU has an explicit maximum price.
-- [ ] The optional hourly health cron or an equivalent daily check is active.
-- [ ] Provider email, billing, deploy-failure, and cron-failure notifications are enabled.
-- [ ] A logical backup was created and restored successfully into a disposable database.
-- [ ] The operator understands that checkout and every retailer challenge remain manual.
-- [ ] No domain, proxy, CAPTCHA solver, browser automation, retailer password, or payment data was configured.
+Never configure a Render pre-deploy migration command. Do not run `make migrate-down` casually. Some down migrations preserve operational state by design, while early down migrations can remove tables.
 
 ## Known Production Gaps
 
 The following items are not hidden by this guide:
 
-- The repository does not ship `render.yaml`, a Dockerfile, or another reproducible infrastructure manifest. Render setup is currently manual.
-- Native Render Go builds cannot pin Go 1.26.4 exactly. A Dockerfile is needed for strict toolchain reproducibility.
+- The repository ships Docker and Render configuration, but no checked-in file proves that a Blueprint was applied or a live resource works.
+- Render secret file content, the Telegram chat ID, and both non-secret arming values remain operator-managed dashboard state.
 - The worker disks are a platform-specific workaround for singleton-safe deployments. A runtime that waits for ownership during rolling replacement could remove this cost after careful design and testing.
 - No launchd definitions are provided for unattended Mac operation.
-- No built-in scheduled health notifier exists. The optional Render cron fills that role externally.
+- No built-in scheduled health notifier exists. The optional Render cron is manual and is not represented in `render.yaml`.
 - Observation pruning for the intended 30-day retention window is not implemented.
 - Automated logical backups and automated restore drills are not implemented.
 - There is no public API or operator dashboard for remote handoff.
