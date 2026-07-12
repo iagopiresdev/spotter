@@ -339,7 +339,7 @@ assert_missing "$HOME_DIR/inherited-environment"
 
 printf 'DATABASE_URL=postgres:///armed?host=/tmp\nSPOTTER_ALERT_DRIVER=stdout\nSPOTTER_RUNTIME_ARMED=1\nSPOTTER_ACTOR=fixture-actor\n' >"$CONFIG"
 chmod 600 "$CONFIG"
-# shellcheck disable=SC2329 # Exported to the child runner for boundary testing.
+# shellcheck disable=SC2317,SC2329 # Exported to the child runner for boundary testing.
 dirname() {
   : >"$HOME/inherited-dirname-ran"
   /usr/bin/dirname "$@"
