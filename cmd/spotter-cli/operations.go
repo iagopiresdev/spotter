@@ -11,22 +11,48 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	operatorstate "github.com/iagopiresdev/spotter/internal/operator"
+	"github.com/iagopiresdev/spotter/internal/processhealth"
 )
 
 var (
-	errStatusDegraded = errors.New("one or more monitors or consumers are degraded")
-	errHandoffBlocked = errors.New("handoff is not ready")
+	errStatusDegraded           = errors.New("one or more monitors, processes, or consumers are degraded")
+	errRequiredProcessUnhealthy = errors.New("required process is unhealthy")
+	errHandoffBlocked           = errors.New("handoff is not ready")
 )
 
 func runStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "emit JSON instead of a table")
+	requiredProcess := fs.String("require-process", "", "require a fresh running tracker or alert_relay process")
+	processInstance := fs.String("process-instance", "", "print the latest tracker or alert_relay process instance")
+	rejectedProcessInstance := fs.String("reject-process-instance", "", "reject one prior process instance when requiring health")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("status does not accept positional arguments")
+	}
+	if *requiredProcess != "" && *requiredProcess != processhealth.ProcessTracker && *requiredProcess != processhealth.ProcessAlertRelay {
+		return errors.New("require-process must be tracker or alert_relay")
+	}
+	if *processInstance != "" && *processInstance != processhealth.ProcessTracker && *processInstance != processhealth.ProcessAlertRelay {
+		return errors.New("process-instance must be tracker or alert_relay")
+	}
+	if *processInstance != "" && (*requiredProcess != "" || *rejectedProcessInstance != "" || *asJSON) {
+		return errors.New("process-instance cannot be combined with json or process health requirements")
+	}
+	if *rejectedProcessInstance != "" {
+		if *requiredProcess == "" {
+			return errors.New("reject-process-instance requires require-process")
+		}
+		parsed, err := uuid.Parse(*rejectedProcessInstance)
+		if err != nil {
+			return errors.New("reject-process-instance must be a UUID")
+		}
+		*rejectedProcessInstance = parsed.String()
 	}
 	db, err := openDB()
 	if err != nil {
@@ -40,6 +66,10 @@ func runStatus(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *processInstance != "" {
+		fmt.Fprintln(os.Stdout, selectedProcessInstance(report.Processes, *processInstance))
+		return nil
+	}
 	if *asJSON {
 		if err := writeJSON(report); err != nil {
 			return err
@@ -47,10 +77,38 @@ func runStatus(args []string) error {
 	} else {
 		printStatus(report)
 	}
+	if *requiredProcess != "" {
+		return requireHealthyProcess(report.Processes, *requiredProcess, *rejectedProcessInstance)
+	}
 	if report.Status == "degraded" {
 		return errStatusDegraded
 	}
 	return nil
+}
+
+func requireHealthyProcess(processes []operatorstate.ProcessStatus, required string, rejectedInstance string) error {
+	for _, process := range processes {
+		if process.Name != required {
+			continue
+		}
+		if process.Missing || process.Stale || process.StopState != "running" || process.InstanceID == nil {
+			return fmt.Errorf("%w: %s", errRequiredProcessUnhealthy, required)
+		}
+		if rejectedInstance != "" && *process.InstanceID == rejectedInstance {
+			return fmt.Errorf("%w: %s retained prior instance", errRequiredProcessUnhealthy, required)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: %s", errRequiredProcessUnhealthy, required)
+}
+
+func selectedProcessInstance(processes []operatorstate.ProcessStatus, selected string) string {
+	for _, process := range processes {
+		if process.Name == selected && process.InstanceID != nil {
+			return *process.InstanceID
+		}
+	}
+	return "none"
 }
 
 func runSKU(args []string) error {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -177,5 +178,84 @@ func TestProcessStatusJSONAndHumanOutput(t *testing.T) {
 		if !strings.Contains(humanOutput.String(), value) {
 			t.Fatalf("human status omitted %q: %s", value, humanOutput.String())
 		}
+	}
+}
+
+func TestRequireHealthyProcessRejectsMissingStaleAndStopped(t *testing.T) {
+	tests := []struct {
+		name    string
+		process operatorstate.ProcessStatus
+	}{
+		{name: "missing", process: operatorstate.ProcessStatus{Name: "tracker", Missing: true, StopState: "never_started"}},
+		{name: "stale", process: operatorstate.ProcessStatus{Name: "tracker", Stale: true, StopState: "running"}},
+		{name: "stopped", process: operatorstate.ProcessStatus{Name: "tracker", StopState: "stopped"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := requireHealthyProcess([]operatorstate.ProcessStatus{tt.process}, "tracker", ""); !errors.Is(err, errRequiredProcessUnhealthy) {
+				t.Fatalf("requireHealthyProcess error = %v", err)
+			}
+		})
+	}
+}
+
+func TestRequireHealthyProcessIgnoresUnrelatedMissingProcess(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	processes := []operatorstate.ProcessStatus{
+		{Name: "alert_relay", Missing: true, StopState: "never_started"},
+		{Name: "tracker", InstanceID: &instanceID, StopState: "running"},
+	}
+	if err := requireHealthyProcess(processes, "tracker", ""); err != nil {
+		t.Fatalf("requireHealthyProcess: %v", err)
+	}
+}
+
+func TestRequireHealthyProcessRejectsAbsentSelection(t *testing.T) {
+	if err := requireHealthyProcess(nil, "tracker", ""); !errors.Is(err, errRequiredProcessUnhealthy) {
+		t.Fatalf("requireHealthyProcess error = %v", err)
+	}
+}
+
+func TestRequireHealthyProcessRejectsPriorInstance(t *testing.T) {
+	priorInstance := "11111111-1111-4111-8111-111111111111"
+	newInstance := "22222222-2222-4222-8222-222222222222"
+	process := operatorstate.ProcessStatus{Name: "tracker", InstanceID: &priorInstance, StopState: "running"}
+	if err := requireHealthyProcess([]operatorstate.ProcessStatus{process}, "tracker", priorInstance); !errors.Is(err, errRequiredProcessUnhealthy) {
+		t.Fatalf("prior process error = %v", err)
+	}
+	process.InstanceID = &newInstance
+	if err := requireHealthyProcess([]operatorstate.ProcessStatus{process}, "tracker", priorInstance); err != nil {
+		t.Fatalf("new process: %v", err)
+	}
+}
+
+func TestSelectedProcessInstanceReturnsLatestIdentityOrNone(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	processes := []operatorstate.ProcessStatus{{Name: "tracker", InstanceID: &instanceID}}
+	if actual := selectedProcessInstance(processes, "tracker"); actual != instanceID {
+		t.Fatalf("selectedProcessInstance = %q", actual)
+	}
+	if actual := selectedProcessInstance(processes, "alert_relay"); actual != "none" {
+		t.Fatalf("missing selectedProcessInstance = %q", actual)
+	}
+}
+
+func TestRunStatusValidatesProcessInstanceFlags(t *testing.T) {
+	tests := [][]string{
+		{"--reject-process-instance", "11111111-1111-4111-8111-111111111111"},
+		{"--require-process", "tracker", "--reject-process-instance", "not-a-uuid"},
+		{"--process-instance", "tracker", "--json"},
+		{"--process-instance", "unknown"},
+	}
+	for _, args := range tests {
+		if err := runStatus(args); err == nil {
+			t.Fatalf("runStatus(%v) succeeded", args)
+		}
+	}
+}
+
+func TestRunStatusRejectsUnknownRequiredProcessBeforeDatabaseAccess(t *testing.T) {
+	if err := runStatus([]string{"--require-process", "unknown"}); err == nil || !strings.Contains(err.Error(), "tracker or alert_relay") {
+		t.Fatalf("runStatus error = %v", err)
 	}
 }

@@ -93,7 +93,7 @@ Run:
 make verify
 ```
 
-The single gate includes the pinned Render schema and policy checks plus the real Docker image check, including fail-closed runtime arming. It requires a running Docker daemon. This is local repository verification and does not prove that the current Render platform accepts the Blueprint or that a live Render deployment exists.
+The single gate includes the pinned Render schema and policy checks, the real Docker image check, portable launchd policy checks, and Darwin-only launchd lifecycle canaries. It requires a running Docker daemon. This is repository verification and does not prove that the current Render platform accepts the Blueprint or that either deployment path runs on a live host.
 
 Then compare README and roadmap claims with the repository. Public material may claim only:
 
@@ -103,6 +103,7 @@ Then compare README and roadmap claims with the repository. Public material may 
 - Price-guarded stdout or Telegram alerts.
 - Operator-invoked official-link handoff to a normal visible browser.
 - Digest-pinned nonroot Docker packaging and a checked-in intended Render topology.
+- Hardened macOS user LaunchAgents limited to the operator's active GUI login.
 
 Public material must not claim that the Render Blueprint was applied or that live hosted resources exist without separate redacted evidence. It also must not claim automated login, cart, form fill, checkout, payment, CAPTCHA solving, queue bypass, stealth, proxy evasion, or order submission.
 

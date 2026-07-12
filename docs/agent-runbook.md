@@ -85,6 +85,8 @@ make alerts
 
 The alert driver defaults to stdout. `make dev` supervises both required processes and stops the remaining child if either exits. `make dev` and `make alerts` are foreground development processes. They do not install launchd services or promise automatic restart after logout, crash, or reboot.
 
+For restart-managed operation after macOS GUI login, follow [macOS launchd deployment](./deployment/launchd.md). The user agents persist enable and disable state, start the relay before the tracker, and wait for current persisted process health. They do not run before login, while logged out, or during sleep.
+
 Use `Ctrl-C` for normal shutdown. The tracker preserves monitor state, the alert relay preserves its durable consumer offset, and both processes attempt to record a stable clean stop in Postgres.
 
 ## Add A SKU
@@ -195,7 +197,7 @@ A **WATCH** alert preserves visibility when current availability remains actiona
 
 Delivery is at-least-once. Failures use stable codes, retry through the durable consumer, and eventually appear in `event_dead_letter`. The canonical stock event remains unchanged. A process failure after Telegram or stdout accepts a message but before the offset transaction commits can produce a duplicate with the same event ID.
 
-The event consumer refreshes its Postgres heartbeat on each idle poll. This is independent from the alert relay process heartbeat. When any SKU is enabled, `spotter-cli status` requires both to be present and no older than one minute. Start `make alerts` before relying on unattended notifications.
+The event consumer refreshes its Postgres heartbeat on each idle poll. This is independent from the alert relay process heartbeat. When any SKU is enabled, `spotter-cli status` requires both to be present and no older than one minute. Start the relay through the selected foreground or managed deployment path before relying on notifications.
 
 ## Manual Handoff
 
@@ -244,11 +246,13 @@ Before applying migrations to retained operator state:
 1. Stop tracker and alert consumers.
 2. Confirm `DATABASE_URL` points to the intended database.
 3. Take a backup.
-4. Run `make migrate-status`.
-5. Run `make migrate`.
+4. Run `SPOTTER_SKIP_DOTENV=1 make migrate-status`.
+5. Run `SPOTTER_SKIP_DOTENV=1 make migrate`.
 6. Restart processes and inspect `spotter-cli status`.
 
 Do not run `make migrate-down` as a routine recovery step. Operational migrations intentionally preserve state on down paths, and destructive rollback requires explicit approval.
+
+`SPOTTER_SKIP_DOTENV=1` prevents repository `.env` from replacing the `DATABASE_URL` confirmed in step 2. Use ordinary `make migrate` only when repository `.env` is intentionally the database source.
 
 Migration `00003` requires a maintenance window because it validates event history and changes delivery ordering under exclusive locks. Follow its in-file notes before applying it to a database that already contains retained events.
 
@@ -273,4 +277,4 @@ Canaries are read-only and operator-invoked. A typed Pokemon Center challenge fa
 
 The intended observation-retention window is 30 days, but automated pruning is not implemented. Monitor database growth manually and do not claim enforced expiry until a tested retention command lands.
 
-The [production setup guide](./production-setup.md) documents manual logical backup, validation, and restore drills plus provider recovery. Automated logical backups, automated restore drills, and a local service manager are not implemented, so keep those items and retention automation on the roadmap.
+The [production setup guide](./production-setup.md) documents manual logical backup, validation, and restore drills plus provider recovery. The repository includes a [macOS launchd service manager](./deployment/launchd.md), but automated logical backups, automated restore drills, and retention automation remain roadmap work.

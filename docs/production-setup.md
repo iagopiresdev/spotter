@@ -23,7 +23,7 @@ The two workers must each have exactly one replica. Do not enable horizontal aut
 
 The checked-in Docker and Blueprint procedure is documented in [Render deployment](./deployment/render.md). Repository configuration does not claim that the Blueprint was applied or that any live Render resource exists.
 
-The local Mac path is supported for development, canaries, and attended operation. It is not the recommended unattended path because the repository does not ship launchd service definitions.
+The repository also ships hardened macOS user LaunchAgents for a dedicated operator Mac. They restart processes while the user remains logged in, but they are not pre-login system daemons and monitoring pauses during sleep. See [macOS launchd deployment](./deployment/launchd.md) for the complete local service procedure. Render remains the recommended continuously available path.
 
 ## Accounts, Subscriptions, And Cost
 
@@ -40,6 +40,7 @@ The local Mac path is supported for development, canaries, and attended operatio
 | Pokemon Center account | Not needed for monitoring | $0 | Spotter accepts no Pokemon Center account credential. An account can be used manually after handoff, but it is outside Spotter. |
 | Target Redsky access | Optional | No public price or signup | Target describes Redsky as an [internal web and app client platform](https://tech.target.com/blog/empowering-clients-api). Enable Target only with a key legitimately provisioned to you and authorized for this use. Do not copy a key from a browser session or buy one from a third party. |
 | Homebrew, Go, Node.js, PostgreSQL | Required on the operator Mac | $0 | PostgreSQL uses the [PostgreSQL License](https://www.postgresql.org/about/licence/). Homebrew documents its supported install path in the [Homebrew installation guide](https://docs.brew.sh/Installation). |
+| macOS launchd service | Optional Render alternative | $0 incremental software cost | The operator supplies and maintains the Mac, power, internet, and PostgreSQL availability. It does not run while logged out or asleep. |
 
 The minimum recommended Render total is **$20.80/month**:
 
@@ -89,7 +90,7 @@ PostgreSQL notifications reduce alert latency, but the durable event log remains
 
 ## Configuration Inventory
 
-Local `.env` and `.env.production` files are ignored by Git. Give either file mode `0600`, and keep the Telegram token in its separate token file rather than either environment file. Render environment values belong in the dashboard, not in the repository. Never paste a connection URL, Target key, Telegram token, or deploy hook into an issue, log, screenshot, README, or command argument.
+Local `.env` and `.env.production` files are ignored by Git. The installed launchd `runtime.env` also remains outside the checkout. Give each file mode `0600`, and keep the Telegram token in its separate token file rather than any environment file. Render environment values belong in the dashboard, not in the repository. Never paste a connection URL, Target key, Telegram token, or deploy hook into an issue, log, screenshot, README, or command argument.
 
 ### Runtime Variables
 
@@ -104,6 +105,7 @@ Local `.env` and `.env.production` files are ignored by Git. Give either file mo
 | `TELEGRAM_BOT_TOKEN_FILE` | Relay | For Telegram | Absolute path to the private local file or prepared runtime copy consumed by the relay binary; no group or other permission bits. |
 | `TELEGRAM_CHAT_ID` | Relay | For Telegram | Nonzero numeric destination chat ID. Treat it as private operator metadata. |
 | `SPOTTER_ACTOR` | CLI | For SKU mutations | Redacted operator label written to `audit_log`. Example: `primary-operator`. |
+| `SPOTTER_RUNTIME_ARMED` | Render and launchd service control | Yes for managed processes | Non-secret exact-value gate. Only exact `1` permits application startup. Installation and migration maintenance use exact `0`. |
 
 ### Canary And Contributor Variables
 
@@ -112,6 +114,7 @@ Local `.env` and `.env.production` files are ignored by Git. Give either file mo
 | `POKEMONCENTER_US_SKU` | Pokemon Center canary | One explicit public SKU to probe. The canary can instead use an allowlisted SKU from the database. |
 | `SPOTTER_LEAK_SCANNER` | Contributor hook | Path to the operator's external leak scanner. Not used by production processes. |
 | `SPOTTER_RULES_SRC` | Contributor setup | Path to the operator's external rules source. Not used by production processes. |
+| `SPOTTER_SKIP_DOTENV` | Explicit database maintenance | Exact `1` prevents Make targets from sourcing repository `.env`; export the intended database configuration first. |
 | `SHUTDOWN_TIMEOUT_S` | Local `make dev` only | Positive shutdown timeout for the foreground development supervisor. |
 | `SPOTTER_TRACKER_CMD` | Local `make dev` only | Tracker command override set by the Makefile. |
 | `SPOTTER_ALERT_RELAY_CMD` | Local `make dev` only | Relay command override set by the Makefile. |
@@ -262,29 +265,9 @@ go build -trimpath -o bin/spotter-cli ./cmd/spotter-cli
 
 `make verify` is the single retailer-offline gate. It validates Go and TypeScript, generated event contracts, migrations, disposable PostgreSQL behavior, event delivery, and tracker lifecycle. It also parses `render.yaml` against the repository's compact pinned snapshot of Render's official JSON schema, enforces deployment policy, and builds and exercises the actual `linux/amd64` image. It requires the running Docker daemon but does not contact Render. Run live canaries separately.
 
-### Run The Two Processes
+### Run Locally
 
-For attended local operation, open two Terminal tabs and load `.env` in each. Start the relay first:
-
-```sh
-cd /absolute/path/to/spotter
-set -a
-. ./.env
-set +a
-exec ./bin/alert-relay
-```
-
-Then start the tracker:
-
-```sh
-cd /absolute/path/to/spotter
-set -a
-. ./.env
-set +a
-exec ./bin/tracker
-```
-
-`make dev` is a convenient foreground supervisor for both processes, but it is not a service manager and does not restart after logout or reboot. The repository still needs reviewed launchd definitions before a Mac can be considered an unattended production host.
+Use `make dev` for attended development. Use the hardened [macOS launchd deployment](./deployment/launchd.md) for restart-managed operation after GUI login. The launchd installer creates a disabled, unarmed versioned release and requires an explicit configuration review and start. It does not run before login, while logged out, or during sleep.
 
 ## Build And Database Commands
 
@@ -481,7 +464,8 @@ The following items are not hidden by this guide:
 - The repository ships Docker and Render configuration, but no checked-in file proves that a Blueprint was applied or a live resource works.
 - Render secret file content, the Telegram chat ID, and both non-secret arming values remain operator-managed dashboard state.
 - The worker disks are a platform-specific workaround for singleton-safe deployments. A runtime that waits for ownership during rolling replacement could remove this cost after careful design and testing.
-- No launchd definitions are provided for unattended Mac operation.
+- The launchd path is a user service in `gui/<uid>`, not a pre-login system daemon. Logout and sleep interrupt monitoring, and reboot recovery begins only after GUI login.
+- launchd verification does not simulate real logout, login, full-disk-encryption pre-login, reboot, sleep, or wake transitions. Exercise those host drills before relying on a Mac deployment.
 - No built-in scheduled health notifier exists. The optional Render cron is manual and is not represented in `render.yaml`.
 - Observation pruning for the intended 30-day retention window is not implemented.
 - Automated logical backups and automated restore drills are not implemented.
