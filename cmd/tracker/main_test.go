@@ -1,13 +1,58 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/iagopiresdev/spotter/internal/processhealth"
 	"github.com/iagopiresdev/spotter/internal/tracker"
 )
+
+func TestTrackerProcessOutcomeUsesStableStopCodes(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		runErr     error
+		releaseErr error
+		wantCode   string
+		wantExit   int
+	}{
+		{name: "clean", wantCode: "tracker_stopped"},
+		{name: "canceled", runErr: context.Canceled, wantCode: "tracker_stopped"},
+		{name: "runtime", runErr: errors.New("raw runtime detail"), wantCode: "tracker_runtime_failed", wantExit: 1},
+		{name: "ownership", runErr: errTrackerOwnershipLost, wantCode: "tracker_ownership_lost", wantExit: 1},
+		{name: "health", runErr: processhealth.ErrHeartbeatUnavailable, wantCode: "tracker_process_health_unavailable", wantExit: 1},
+		{name: "release", releaseErr: errors.New("raw release detail"), wantCode: "tracker_ownership_release_failed", wantExit: 1},
+		{name: "ownership and release", runErr: errTrackerOwnershipLost, releaseErr: errors.New("raw release detail"), wantCode: "tracker_ownership_lost", wantExit: 1},
+		{name: "ownership and health", runErr: errors.Join(errTrackerOwnershipLost, processhealth.ErrHeartbeatUnavailable), wantCode: "tracker_ownership_lost", wantExit: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code, exit := trackerProcessOutcome(test.runErr, test.releaseErr)
+			if code != test.wantCode || exit != test.wantExit {
+				t.Fatalf("outcome = (%q, %d), want (%q, %d)", code, exit, test.wantCode, test.wantExit)
+			}
+		})
+	}
+}
+
+func TestTrackerShutdownPreservesPrimaryFailure(t *testing.T) {
+	stopErr := errors.New("raw stop detail")
+	code, exit := trackerShutdownOutcome("tracker_ownership_lost", 1, stopErr)
+	if code != "tracker_ownership_lost" || exit != 1 {
+		t.Fatalf("combined shutdown = (%q, %d)", code, exit)
+	}
+	code, exit = trackerShutdownOutcome("tracker_stopped", 0, stopErr)
+	if code != "tracker_process_health_stop_failed" || exit != 1 {
+		t.Fatalf("stop-only shutdown = (%q, %d)", code, exit)
+	}
+	code, exit = trackerShutdownOutcome("tracker_stopped", 0, processhealth.ErrRunFenced)
+	if code != "tracker_stopped" || exit != 0 {
+		t.Fatalf("fenced shutdown = (%q, %d)", code, exit)
+	}
+}
 
 func mapLookup(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }

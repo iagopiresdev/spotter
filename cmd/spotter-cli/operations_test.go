@@ -120,3 +120,62 @@ func TestRetailerRequestStatusJSONAndHumanOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessStatusJSONAndHumanOutput(t *testing.T) {
+	startedAt := time.Date(2026, time.July, 12, 10, 0, 0, 0, time.UTC)
+	heartbeatAt := startedAt.Add(15 * time.Second)
+	instanceID := "0905af70-181b-4a2e-b5f4-6a7f75afe040"
+	process := operatorstate.ProcessStatus{
+		Name:                "tracker",
+		InstanceID:          &instanceID,
+		StartCount:          3,
+		RestartCount:        2,
+		UncleanRestartCount: 1,
+		UncleanRestart:      true,
+		StartedAt:           &startedAt,
+		LastHeartbeatAt:     &heartbeatAt,
+		StopState:           "running",
+	}
+
+	var jsonOutput bytes.Buffer
+	if err := writeJSONTo(&jsonOutput, operatorstate.StatusReport{
+		Processes: []operatorstate.ProcessStatus{process},
+	}); err != nil {
+		t.Fatalf("write status JSON: %v", err)
+	}
+	for _, field := range []string{
+		`"processes"`,
+		`"name"`,
+		`"instance_id"`,
+		`"start_count"`,
+		`"restart_count"`,
+		`"unclean_restart_count"`,
+		`"unclean_restart"`,
+		`"started_at"`,
+		`"last_heartbeat_at"`,
+		`"stop_state"`,
+		`"stopped_at"`,
+		`"stop_code"`,
+		`"missing"`,
+		`"stale"`,
+	} {
+		if !strings.Contains(jsonOutput.String(), field) {
+			t.Fatalf("status JSON omitted %s: %s", field, jsonOutput.String())
+		}
+	}
+
+	var humanOutput bytes.Buffer
+	printProcessesTo(&humanOutput, []operatorstate.ProcessStatus{process})
+	for _, value := range []string{
+		"process health:",
+		"tracker",
+		"healthy",
+		"running",
+		"2026-07-12T10:00:00Z",
+		"2026-07-12T10:00:15Z",
+	} {
+		if !strings.Contains(humanOutput.String(), value) {
+			t.Fatalf("human status omitted %q: %s", value, humanOutput.String())
+		}
+	}
+}

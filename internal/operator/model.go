@@ -97,6 +97,24 @@ type RetailerRequestStatus struct {
 	UpdatedAt                    time.Time  `json:"updated_at"`
 }
 
+// ProcessStatus summarizes durable start history and the latest health state
+// for one required runtime process.
+type ProcessStatus struct {
+	Name                string     `json:"name"`
+	InstanceID          *string    `json:"instance_id"`
+	StartCount          int64      `json:"start_count"`
+	RestartCount        int64      `json:"restart_count"`
+	UncleanRestartCount int64      `json:"unclean_restart_count"`
+	UncleanRestart      bool       `json:"unclean_restart"`
+	StartedAt           *time.Time `json:"started_at"`
+	LastHeartbeatAt     *time.Time `json:"last_heartbeat_at"`
+	StopState           string     `json:"stop_state"`
+	StoppedAt           *time.Time `json:"stopped_at"`
+	StopCode            *string    `json:"stop_code"`
+	Missing             bool       `json:"missing"`
+	Stale               bool       `json:"stale"`
+}
+
 type StatusReport struct {
 	Status           string                  `json:"status"`
 	GeneratedAt      time.Time               `json:"generated_at"`
@@ -104,6 +122,7 @@ type StatusReport struct {
 	EventHeadID      int64                   `json:"event_head_id"`
 	SKUs             []SKURecord             `json:"skus"`
 	RetailerRequests []RetailerRequestStatus `json:"retailer_requests"`
+	Processes        []ProcessStatus         `json:"processes"`
 	Consumers        []ConsumerStatus        `json:"consumers"`
 	DegradedSKUs     int                     `json:"degraded_skus"`
 	StaleSKUs        int                     `json:"stale_skus"`

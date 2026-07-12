@@ -238,6 +238,7 @@ func printStatus(report operatorstate.StatusReport) {
 		report.EventHeadID,
 	)
 	printSKUs(report.SKUs)
+	printProcessesTo(os.Stdout, report.Processes)
 	printRetailerRequestsTo(os.Stdout, report.RetailerRequests)
 	if len(report.Consumers) == 0 {
 		fmt.Println("\nconsumers: none")
@@ -253,6 +254,49 @@ func printStatus(report operatorstate.StatusReport) {
 			consumer.FailureCount,
 			consumer.DeadLetters,
 		)
+	}
+}
+
+func printProcessesTo(writer io.Writer, processes []operatorstate.ProcessStatus) {
+	if len(processes) == 0 {
+		fmt.Fprintln(writer, "\nprocess health: none")
+		return
+	}
+	fmt.Fprintln(writer, "\nprocess health:")
+	fmt.Fprintf(writer, "%-18s %-9s %-13s %8s %8s %8s %-25s %-25s %s\n",
+		"process",
+		"health",
+		"stop_state",
+		"starts",
+		"restarts",
+		"unclean",
+		"started_at",
+		"last_heartbeat_at",
+		"stop_code",
+	)
+	for _, process := range processes {
+		fmt.Fprintf(writer, "%-18s %-9s %-13s %8d %8d %8d %-25s %-25s %s\n",
+			process.Name,
+			processHealth(process),
+			process.StopState,
+			process.StartCount,
+			process.RestartCount,
+			process.UncleanRestartCount,
+			optionalTime(process.StartedAt),
+			optionalTime(process.LastHeartbeatAt),
+			optionalString(process.StopCode),
+		)
+	}
+}
+
+func processHealth(process operatorstate.ProcessStatus) string {
+	switch {
+	case process.Missing:
+		return "missing"
+	case process.Stale:
+		return "stale"
+	default:
+		return "healthy"
 	}
 }
 

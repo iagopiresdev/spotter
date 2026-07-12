@@ -279,3 +279,83 @@ check_retailer_request_state_rollback() {
       WHERE retailer.slug = 'pokemoncenter_us';")"
   [[ "$state_reset" == "t" ]] || fail "retailer request state was not reset after migration verification"
 }
+
+check_runtime_process_history_rollback() {
+  local initial_signature
+  local reapplied_state_valid
+  local rollback_signature
+
+  log "checking runtime process history rollback and reapply"
+  GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
+    "$GOOSE_BIN" -dir migrations up-to 9 >/dev/null
+
+  psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" <<'SQL' >/dev/null
+WITH stamp AS (
+    SELECT clock_timestamp() AS at
+)
+INSERT INTO runtime_process_runs (
+    process_name, instance_id, started_at, last_heartbeat_at,
+    stopped_at, stop_code
+)
+SELECT 'tracker', '00000000-0000-4000-8000-000000000009'::uuid,
+       stamp.at, stamp.at, stamp.at, 'tracker_stopped'
+  FROM stamp;
+SQL
+
+  initial_signature="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT process_name || '|' || instance_id::text || '|' || stop_code
+       FROM runtime_process_runs
+      WHERE instance_id = '00000000-0000-4000-8000-000000000009'::uuid;")"
+  [[ "$initial_signature" == "tracker|00000000-0000-4000-8000-000000000009|tracker_stopped" ]] \
+    || fail "version 9 runtime process history seed failed"
+
+  GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
+    "$GOOSE_BIN" -dir migrations down-to 8 >/dev/null
+  rollback_signature="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT process_name || '|' || instance_id::text || '|' || stop_code
+       FROM runtime_process_runs
+      WHERE instance_id = '00000000-0000-4000-8000-000000000009'::uuid;")"
+  [[ "$rollback_signature" == "$initial_signature" ]] \
+    || fail "version 9 rollback destroyed runtime process history"
+
+  GOOSE_DRIVER=postgres GOOSE_DBSTRING="$VERIFY_DATABASE_DSN" \
+    "$GOOSE_BIN" -dir migrations up-to 9 >/dev/null
+  reapplied_state_valid="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -tAc \
+    "SELECT count(*) = 4
+            AND EXISTS (
+                SELECT 1
+                  FROM pg_index
+                 WHERE indexrelid = 'runtime_process_runs_latest_idx'::regclass
+                   AND indisvalid
+                   AND indisready
+            )
+            AND EXISTS (
+                SELECT 1
+                  FROM pg_index
+                 WHERE indexrelid = 'runtime_process_runs_active_idx'::regclass
+                   AND indisvalid
+                   AND indisready
+            )
+       FROM pg_constraint
+      WHERE conrelid = 'runtime_process_runs'::regclass
+        AND conname IN (
+            'runtime_process_runs_name_ck',
+            'runtime_process_runs_stop_code_ck',
+            'runtime_process_runs_stop_state_ck',
+            'runtime_process_runs_timestamps_ck'
+        )
+        AND convalidated;")"
+  [[ "$reapplied_state_valid" == "t" ]] \
+    || fail "version 9 reapply did not preserve constrained process history"
+
+  if psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \
+    "UPDATE runtime_process_runs
+        SET stop_code = 'RAW ERROR'
+      WHERE instance_id = '00000000-0000-4000-8000-000000000009'::uuid;" >/dev/null 2>&1; then
+    fail "database accepted an unstable runtime stop code"
+  fi
+
+  psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -c \
+    "DELETE FROM runtime_process_runs
+      WHERE instance_id = '00000000-0000-4000-8000-000000000009'::uuid;" >/dev/null
+}

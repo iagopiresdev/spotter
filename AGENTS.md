@@ -6,7 +6,7 @@ Read [`code-standards.md`](./code-standards.md) and [`docs/legal-posture.md`](./
 
 - **Go 1.26.4** for retailer monitoring, durable events, alert delivery, operator commands, and Postgres state.
 - **Node.js 22 or newer** for the canonical Zod event schema, Go event code generation, and contract tests.
-- **PostgreSQL 17** for the allowlist, observations, monitor health, event log, consumer offsets, dead letters, and audit records.
+- **PostgreSQL 17** for the allowlist, observations, monitor and process health, event log, consumer offsets, dead letters, and audit records.
 - **Goose** for migrations and `slog` for structured, redacted, trace-correlated logs.
 
 No Python runtime, browser automation framework, CAPTCHA solver, payment profile store, or checkout worker is part of the implemented product.
@@ -43,6 +43,7 @@ The gate is retailer-offline. If a change touches a retailer adapter or Telegram
 - `internal/alert/`: event enrichment, price comparison, actionable-link policy, and notification adapters.
 - `internal/retailer/`: retailer-specific validation and official product URL generation.
 - `internal/eventbus/`: transactional outbox, notifications, durable offsets, retries, and dead letters.
+- `internal/processhealth/`: append-only runtime starts, database heartbeats, fenced replacements, and stable stop state.
 - `internal/proxy/`: provider-neutral transport reservation. The implemented runtime uses direct transport; do not add evasion behavior.
 - `pkg/pokemoncenter/` and `pkg/target/`: retailer clients and strict response parsers.
 - `ts/events/`: canonical cross-language event schemas. Generated Go structures in `pkg/events/` must not be hand-edited.
@@ -65,6 +66,8 @@ Dependency direction is transport to domain service to storage or adapter. Cross
 - **Audited mutations:** every SKU add, enable, or disable operation writes a redacted `audit_log` row with an operator actor.
 - **Durable alerts:** `spotter.alert-relay.v1` owns a distinct consumer offset. Delivery is at-least-once; failed notifications retry and can dead-letter without changing the canonical stock event, and a crash before acknowledgement may duplicate an event ID.
 - **Required alert heartbeat:** when at least one SKU is enabled, status must degrade if `spotter.alert-relay.v1` is missing or its persisted heartbeat is older than one minute. A dead letter degrades status for 15 minutes and remains visible historically afterward.
+- **Required process heartbeats:** tracker and alert relay runs update persisted heartbeats every 15 seconds. When at least one SKU is enabled, status degrades if either process never started, stopped, or has a heartbeat older than one minute. With no enabled SKUs, status remains idle but still reports process state.
+- **Preserved process history:** process starts are append-only, a replacement fences an unfinished prior run, and migration rollback does not erase lifecycle evidence.
 - **Replay-safe alerting:** delayed events are enriched from the latest certified observation. Events superseded by unavailable state are dropped; current available state may produce a linkless watch notification when disabled, degraded, stale, unknown-price, missing-ceiling, or above-ceiling state makes it non-actionable.
 - **Typed event contract:** state and its derived event commit in the same transaction. Publishers validate the canonical schema before insert.
 - **Redaction at every sink:** logs, events, alerts, errors, and audit payloads exclude secrets, cookies, response bodies, personal data, and Telegram tokens.

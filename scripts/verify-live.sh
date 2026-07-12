@@ -169,6 +169,7 @@ legacy_offset_still_fenced="$(psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" -t
 
 check_legacy_writer_migration_compatibility
 check_retailer_request_state_rollback
+check_runtime_process_history_rollback
 
 log "checking database rejection of a null non-nullable scalar"
 if psql -X -v ON_ERROR_STOP=1 -d "$VERIFY_DB_NAME" >/dev/null 2>&1 <<'SQL'
@@ -408,6 +409,7 @@ fi
 
 check_tracker_singleton
 check_dynamic_tracker_reconciliation
+check_tracker_unclean_restart
 
 if ! stop_tracker; then
   sed -n '1,160p' "$TRACKER_LOG" >&2

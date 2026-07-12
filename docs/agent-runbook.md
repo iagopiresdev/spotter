@@ -29,7 +29,7 @@ make migrate
 make verify
 ```
 
-`make verify` is the complete retailer-offline gate. It validates Go and TypeScript, checks generated event contracts and migrations, runs disposable-Postgres tests, exercises relay delivery and tracker lifecycle, and cleans up.
+`make verify` is the complete retailer-offline gate. It validates Go and TypeScript, checks generated event contracts and migrations, runs disposable-Postgres tests, exercises relay delivery and persisted process lifecycle behavior, and cleans up.
 
 Make targets load `.env`. Direct `go run` commands do not, so load it once in each operator shell:
 
@@ -85,7 +85,7 @@ make alerts
 
 The alert driver defaults to stdout. `make dev` supervises both required processes and stops the remaining child if either exits. `make dev` and `make alerts` are foreground development processes. They do not install launchd services or promise automatic restart after logout, crash, or reboot.
 
-Use `Ctrl-C` for normal shutdown. The tracker preserves monitor state and the alert relay preserves its durable consumer offset in Postgres.
+Use `Ctrl-C` for normal shutdown. The tracker preserves monitor state, the alert relay preserves its durable consumer offset, and both processes attempt to record a stable clean stop in Postgres.
 
 ## Add A SKU
 
@@ -137,10 +137,10 @@ Top-level states:
 
 | State | Meaning |
 | --- | --- |
-| `healthy` | Every enabled SKU is fresh, the required alert relay heartbeat is current, and no durable consumer has an active failure or dead letter from the last 15 minutes |
-| `starting` | At least one enabled SKU is waiting for its first attempt |
-| `degraded` | A SKU is failing or stale; the required alert relay is missing or stale; or a durable consumer has an active failure or dead letter from the last 15 minutes |
-| `idle` | No SKU is enabled |
+| `healthy` | Every enabled SKU is fresh, both required process heartbeats and the required alert consumer heartbeat are current, and no durable consumer has an active failure or dead letter from the last 15 minutes |
+| `starting` | At least one enabled SKU is waiting for its first attempt and no degradation condition exists |
+| `degraded` | A SKU is failing or stale; a required runtime process or alert consumer is missing or stale; or a durable consumer has an active failure or recent dead letter |
+| `idle` | No SKU is enabled; process state remains visible but does not change the top-level state |
 
 The report includes:
 
@@ -149,12 +149,18 @@ The report includes:
 - Stable last failure code and consecutive failure count.
 - Next poll time and trace ID.
 - Staleness.
+- Tracker and alert relay start counts, observed restart counts, unclean restart counts, latest start, latest heartbeat, and stable stop code.
+- Process instance ID, latest unclean restart marker, stop state, and stop time in JSON output.
 - Each consumer's offset, event lag, retry state, and dead-letter count.
 - Whether the required `spotter.alert-relay.v1` consumer is missing or its heartbeat is older than one minute.
 
 `status` still prints its report when degraded, then returns a nonzero exit status. Automation should parse `--json` and treat that exit as an operational alert.
 
 Dead-letter counts remain visible for historical diagnosis. A dead letter affects top-level health for 15 minutes rather than pinning the service degraded forever; investigate the event ID and stable failure code during that window.
+
+The tracker and alert relay update their process heartbeats every 15 seconds. With at least one enabled SKU, a required process that never started, stopped, or has not updated its heartbeat for more than one minute degrades status. The relay process heartbeat shows when the relay runtime last updated its lifecycle row. The separate `spotter.alert-relay.v1` consumer heartbeat shows when durable event consumption last advanced or polled.
+
+An observed restart is any recorded start after the first one. It does not prove that a service manager restarted the process. An unclean restart means the new instance found the prior latest run without a recorded stop and fenced it as `process_replaced_unclean`. Correlate the new instance ID with host logs, then confirm that both process and consumer heartbeats become current. A `tracker_process_health_unavailable` or `alert_relay_process_health_unavailable` stop code means the database heartbeat failed and the runtime stopped rather than continuing without observable health.
 
 ## Understand Monitor Failures
 
@@ -189,7 +195,7 @@ A **WATCH** alert preserves visibility when current availability remains actiona
 
 Delivery is at-least-once. Failures use stable codes, retry through the durable consumer, and eventually appear in `event_dead_letter`. The canonical stock event remains unchanged. A process failure after Telegram or stdout accepts a message but before the offset transaction commits can produce a duplicate with the same event ID.
 
-The event consumer refreshes its Postgres heartbeat on each idle poll. When any SKU is enabled, `spotter-cli status` treats a missing alert consumer or heartbeat older than one minute as degraded. Start `make alerts` before relying on unattended notifications.
+The event consumer refreshes its Postgres heartbeat on each idle poll. This is independent from the alert relay process heartbeat. When any SKU is enabled, `spotter-cli status` requires both to be present and no older than one minute. Start `make alerts` before relying on unattended notifications.
 
 ## Manual Handoff
 

@@ -17,12 +17,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iagopiresdev/spotter/internal/processhealth"
 	"github.com/iagopiresdev/spotter/internal/proxy"
 	"github.com/iagopiresdev/spotter/internal/tracker"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 const defaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
+
+const processHealthStopTimeout = 3 * time.Second
 
 func main() {
 	os.Exit(runMain())
@@ -64,28 +67,68 @@ func runMain() int {
 		log.Error("tracker startup failed", "failure_code", failureCode)
 		return 1
 	}
+	healthCtx, healthCancel := context.WithTimeout(ctx, 10*time.Second)
+	processRun, err := processhealth.Register(healthCtx, db, processhealth.ProcessTracker)
+	healthCancel()
+	if err != nil {
+		log.Error("tracker startup failed", "failure_code", "tracker_process_health_unavailable")
+		if releaseErr := ownership.Release(); releaseErr != nil {
+			log.Error("tracker shutdown failed", "failure_code", "tracker_ownership_release_failed")
+		}
+		return 1
+	}
+	log.Info("tracker process registered",
+		"process", processhealth.ProcessTracker,
+		"instance_id", processRun.InstanceID(),
+	)
 
 	pool := proxy.NewDirectPool(10 * time.Second)
 	defer pool.Close()
-	runErr := runWithTrackerOwnership(ctx, ownership, func(runCtx context.Context) error {
-		return runTracker(runCtx, db, pool, os.Getenv, log)
+	runErr := processhealth.Supervise(ctx, processRun.Monitor, func(healthRunCtx context.Context) error {
+		return runWithTrackerOwnership(healthRunCtx, ownership, func(runCtx context.Context) error {
+			return runTracker(runCtx, db, pool, os.Getenv, log)
+		})
 	})
-	exitCode := 0
-	if errors.Is(runErr, errTrackerOwnershipLost) {
-		log.Error("tracker runtime stopped", "failure_code", "tracker_ownership_lost")
-		exitCode = 1
-	} else if runErr != nil && !errors.Is(runErr, context.Canceled) {
-		log.Error("tracker runtime stopped", "failure_code", "tracker_runtime_failed")
-		exitCode = 1
-	}
-	if err := ownership.Release(); err != nil {
+	releaseErr := ownership.Release()
+	if releaseErr != nil {
 		log.Error("tracker shutdown failed", "failure_code", "tracker_ownership_release_failed")
-		exitCode = 1
 	}
+	stopCode, exitCode := trackerProcessOutcome(runErr, releaseErr)
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), processHealthStopTimeout)
+	stopErr := processRun.Stop(stopCtx, stopCode)
+	stopCancel()
+	if stopErr != nil && !errors.Is(stopErr, processhealth.ErrRunFenced) {
+		log.Error("tracker shutdown failed", "failure_code", "tracker_process_health_stop_failed")
+	}
+	stopCode, exitCode = trackerShutdownOutcome(stopCode, exitCode, stopErr)
 	if exitCode == 0 {
 		log.Info("tracker stopped")
+	} else {
+		log.Error("tracker runtime stopped", "failure_code", stopCode)
 	}
 	return exitCode
+}
+
+func trackerShutdownOutcome(primaryCode string, primaryExit int, stopErr error) (string, int) {
+	if primaryExit != 0 || stopErr == nil || errors.Is(stopErr, processhealth.ErrRunFenced) {
+		return primaryCode, primaryExit
+	}
+	return "tracker_process_health_stop_failed", 1
+}
+
+func trackerProcessOutcome(runErr, releaseErr error) (string, int) {
+	switch {
+	case errors.Is(runErr, errTrackerOwnershipLost):
+		return "tracker_ownership_lost", 1
+	case errors.Is(runErr, processhealth.ErrHeartbeatUnavailable):
+		return "tracker_process_health_unavailable", 1
+	case runErr != nil && !errors.Is(runErr, context.Canceled):
+		return "tracker_runtime_failed", 1
+	case releaseErr != nil:
+		return "tracker_ownership_release_failed", 1
+	default:
+		return "tracker_stopped", 0
+	}
 }
 
 func loadTrackedSKUs(ctx context.Context, db *sql.DB) ([]tracker.SKU, error) {

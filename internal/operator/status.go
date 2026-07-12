@@ -8,6 +8,7 @@ import (
 
 	"github.com/iagopiresdev/spotter/internal/alert"
 	monitorstate "github.com/iagopiresdev/spotter/internal/monitor"
+	"github.com/iagopiresdev/spotter/internal/processhealth"
 )
 
 const (
@@ -69,16 +70,102 @@ func (s *Store) Status(ctx context.Context) (StatusReport, error) {
 	if err != nil {
 		return StatusReport{}, err
 	}
+	report.Processes, err = s.processStatuses(ctx, now)
+	if err != nil {
+		return StatusReport{}, err
+	}
 
 	switch {
 	case report.EnabledSKUs == 0:
 		report.Status = "idle"
-	case report.DegradedSKUs > 0 || report.StaleSKUs > 0 || consumersDegraded(report.Consumers):
+	case report.DegradedSKUs > 0 || report.StaleSKUs > 0 || consumersDegraded(report.Consumers) || processesDegraded(report.Processes):
 		report.Status = "degraded"
 	case starting:
 		report.Status = "starting"
 	}
 	return report, nil
+}
+
+func (s *Store) processStatuses(ctx context.Context, now time.Time) ([]ProcessStatus, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		WITH process_names (process_name, display_order) AS (
+		    VALUES ($1::text, 0), ($2::text, 1)
+		), summaries AS (
+		    SELECT process_name,
+		           count(*) AS start_count,
+		           count(*) FILTER (WHERE unclean_restart) AS unclean_restart_count
+		      FROM runtime_process_runs
+		     GROUP BY process_name
+		), latest AS (
+		    SELECT DISTINCT ON (process_name)
+		           process_name, instance_id, unclean_restart,
+		           started_at, last_heartbeat_at, stopped_at, stop_code
+		      FROM runtime_process_runs
+		     ORDER BY process_name, id DESC
+		)
+		SELECT names.process_name,
+		       COALESCE(summaries.start_count, 0),
+		       GREATEST(COALESCE(summaries.start_count, 0) - 1, 0),
+		       COALESCE(summaries.unclean_restart_count, 0),
+		       latest.instance_id,
+		       COALESCE(latest.unclean_restart, false),
+		       latest.started_at,
+		       latest.last_heartbeat_at,
+		       latest.stopped_at,
+		       latest.stop_code
+		  FROM process_names AS names
+		  LEFT JOIN summaries USING (process_name)
+		  LEFT JOIN latest USING (process_name)
+		 ORDER BY names.display_order
+	`, processhealth.ProcessTracker, processhealth.ProcessAlertRelay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	statuses := make([]ProcessStatus, 0, 2)
+	for rows.Next() {
+		var status ProcessStatus
+		var instanceID sql.NullString
+		var startedAt sql.NullTime
+		var lastHeartbeatAt sql.NullTime
+		var stoppedAt sql.NullTime
+		var stopCode sql.NullString
+		if err := rows.Scan(
+			&status.Name,
+			&status.StartCount,
+			&status.RestartCount,
+			&status.UncleanRestartCount,
+			&instanceID,
+			&status.UncleanRestart,
+			&startedAt,
+			&lastHeartbeatAt,
+			&stoppedAt,
+			&stopCode,
+		); err != nil {
+			return nil, err
+		}
+		status.InstanceID = nullableString(instanceID)
+		status.StartedAt = nullableTime(startedAt)
+		status.LastHeartbeatAt = nullableTime(lastHeartbeatAt)
+		status.StoppedAt = nullableTime(stoppedAt)
+		status.StopCode = nullableString(stopCode)
+		status.Missing = !startedAt.Valid || stoppedAt.Valid
+		switch {
+		case !startedAt.Valid:
+			status.StopState = "never_started"
+		case stoppedAt.Valid:
+			status.StopState = "stopped"
+		default:
+			status.StopState = "running"
+			status.Stale = !lastHeartbeatAt.Valid || now.Sub(lastHeartbeatAt.Time) > processhealth.StaleAfter
+		}
+		statuses = append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return statuses, nil
 }
 
 func (s *Store) retailerRequestStatuses(ctx context.Context) ([]RetailerRequestStatus, error) {
@@ -223,6 +310,15 @@ func consumersDegraded(consumers []ConsumerStatus) bool {
 			return true
 		}
 		if consumer.FailureCount > 0 || consumer.RecentDeadLetter {
+			return true
+		}
+	}
+	return false
+}
+
+func processesDegraded(processes []ProcessStatus) bool {
+	for _, process := range processes {
+		if process.Missing || process.Stale {
 			return true
 		}
 	}
