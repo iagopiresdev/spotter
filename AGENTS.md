@@ -8,6 +8,7 @@ Read [`code-standards.md`](./code-standards.md) and [`docs/legal-posture.md`](./
 - **Node.js 22 or newer** for the canonical Zod event schema, Go event code generation, and contract tests.
 - **PostgreSQL 17** for the allowlist, observations, monitor and process health, event log, consumer offsets, dead letters, and audit records.
 - **Docker** with a running daemon for the required deployment image verification.
+- **macOS launchd** user agents for an operator-enabled local service after GUI login.
 - **Goose** for migrations and `slog` for structured, redacted, trace-correlated logs.
 
 No Python runtime, browser automation framework, CAPTCHA solver, payment profile store, or checkout worker is part of the implemented product.
@@ -31,7 +32,7 @@ Run the full project gate before considering a slice done:
 make verify
 ```
 
-This is the single required gate and it needs a running Docker daemon. It parses `render.yaml`, checks it against the repository's compact pinned snapshot of Render's official JSON schema, enforces deployment policy, and builds and exercises the actual `linux/amd64` image in addition to the language, database, and process checks. The gate remains retailer-offline and does not contact Telegram or Render. If a change touches a retailer adapter or Telegram delivery, run the relevant explicit real canary with operator approval. Never turn a live canary into an implicit test or setup side effect.
+This is the single required gate and it needs a running Docker daemon. It parses `render.yaml`, checks it against the repository's compact pinned snapshot of Render's official JSON schema, enforces deployment policy, and builds and exercises the actual `linux/amd64` image in addition to the language, database, process, portable launchd shell, and textual property-list policy checks. On macOS it also runs `plutil` lint, the offline launchd lifecycle suite, and a disposable real `launchctl` crash-restart canary. Linux skips those Darwin-only checks explicitly. The gate remains retailer-offline and does not contact Telegram or Render. If a change touches a retailer adapter or Telegram delivery, run the relevant explicit real canary with operator approval. Never turn a live canary into an implicit test or setup side effect.
 
 ## Domain Boundaries
 
@@ -51,6 +52,8 @@ This is the single required gate and it needs a running Docker daemon. It parses
 - `migrations/`: append-only Goose migrations and persisted constraints.
 - `Dockerfile`, `.dockerignore`, and `render.yaml`: digest-pinned image packaging and the intended Render topology. They do not prove a live deployment exists.
 - `deploy/render/`: fail-closed common runtime arming and relay preparation for the manually uploaded Render secret file.
+- `ops/launchd/`: macOS user LaunchAgent templates. They run only in the operator's `gui/<uid>` login domain.
+- `scripts/launchd/`: confined installation, persistent enable and disable lifecycle, versioned release management, rollback, private log rotation, and launchd verification.
 - `docs/retailers/`: reviewed per-retailer monitoring and handoff posture.
 
 Dependency direction is transport to domain service to storage or adapter. Cross-process communication goes through Postgres events. `LISTEN/NOTIFY` is a wake signal, not the durable contract.
@@ -77,6 +80,8 @@ Dependency direction is transport to domain service to storage or adapter. Cross
 - **Secret files:** Telegram reads its bot token from `TELEGRAM_BOT_TOKEN_FILE` with strict bounds. Never put the raw token in environment values, argv, logs, fixtures, or committed files.
 - **Render singleton topology:** each worker uses one instance, a guard disk, and the direct PostgreSQL `connectionString`. Do not use `connectionPoolString` or overlapping worker replacement.
 - **Render runtime arming:** `SPOTTER_RUNTIME_ARMED` is non-secret. Exact `0` holds without starting an application binary or touching PostgreSQL or secrets; only exact `1` starts it. Missing or invalid values remain held and fail closed. Arm relay before tracker.
+- **launchd runtime arming:** installation writes exact `SPOTTER_RUNTIME_ARMED=0`, persistently disables both labels, and never bootstraps them. Exact `1` plus an explicit start enables relay first, then tracker, and requires each persisted process heartbeat to become current. Stop disables first and waits for bootout completion before reporting success.
+- **launchd release changes:** install upgrades and rollback refuse either registered agent, then force both labels persistently disabled before changing release state. They use an OS-backed exclusive lock, atomically swap validated release state, retain only current and previous releases, and leave agents stopped.
 - **Explicit production migrations:** hold both application workers at exact `SPOTTER_RUNTIME_ARMED=0`, back up retained state, and run Goose once. The Blueprint must not define a pre-deploy migration command.
 - **Stable automation mode:** operator commands keep `--json` output stable and use nonzero exits for degraded or blocked states.
 
@@ -117,6 +122,6 @@ For Telegram changes, use a dedicated operator-owned test chat and send one cont
 
 ## Deployment And Push Policy
 
-Spotter ships a checked-in Docker image definition and intended Render Blueprint, but repository state does not imply that either was applied. The only current runtime claim is local foreground processes against operator-owned PostgreSQL. `make dev` is a development supervisor, not a production service manager.
+Spotter ships a checked-in Docker image definition, intended Render Blueprint, and hardened macOS user LaunchAgents. Repository state does not imply that Render was applied or that any live service exists. The launchd path is limited to the operator's active GUI login and pauses during system sleep. `make dev` remains a foreground development supervisor.
 
 Use a topic branch and pull request for normal repository changes. The operator pushes and merges. Never force-push or bypass hooks.

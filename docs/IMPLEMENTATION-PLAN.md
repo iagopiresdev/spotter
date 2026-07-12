@@ -39,6 +39,7 @@ CAPTCHAs, queues, login, cart changes, checkout, and payment remain manual opera
 | Process health | Implemented | Append-only tracker and alert relay runs persist 15-second heartbeats, clean stops, stable failure codes, and unclean replacement history |
 | Operator CLI | Implemented | Health status, audited SKU lifecycle, stable JSON, and guarded official-link handoff |
 | Alert relay | Implemented | Durable stdout or Telegram notifications with price-gated links |
+| macOS service management | Implemented | User LaunchAgents with persistent enable and disable state, relay-first startup, persisted-health checks, versioned releases, rollback, and private logs |
 | Retailer interaction | Manual | Operator opens the official link and handles all retailer UI steps |
 
 The deterministic failure-classifier package and earlier checkout-shaped database tables remain in the repository as experimental foundation. They are not wired into an executable purchase path and are not part of the current product claim.
@@ -70,6 +71,8 @@ The current release is complete only when all of the following remain true:
 - [x] Tracker and alert relay runs persist start, heartbeat, stop, and unclean replacement history.
 - [x] `spotter-cli status` exposes both required process rows, lifecycle counts, latest instance state, and one-minute staleness.
 - [x] Missing, stopped, or stale runtime processes degrade status when a SKU is enabled while an empty allowlist remains `idle`.
+- [x] macOS user LaunchAgents install disabled and unarmed, start relay before tracker, persist stop across GUI logins, and validate process health.
+- [x] Local service upgrades and rollback require stopped agents and retain only current and previous versioned releases.
 
 ## Operator Commands
 
@@ -105,13 +108,14 @@ Historical experimental tables are not evidence that their associated runtime ex
 
 ## Next Priorities
 
-### 1. Unattended Local Runtime
+### 1. Host Recovery Drills
 
-- Add an operator-reviewed launchd service definition for tracker and alert relay.
-- Document install, start, stop, upgrade, rollback, and log inspection.
-- Use persisted process history to verify abrupt process termination and machine reboot recovery.
+- Exercise a real Mac logout and login with the agents enabled.
+- Exercise a reboot followed by GUI login and verify persisted process history and durable alert offsets.
+- Confirm sleep and wake behavior is understood and monitoring resumes without unsafe state.
+- Record recovery evidence without secrets, hostnames, or private configuration.
 
-Ship criterion: after a forced process kill and reboot simulation, monitoring resumes, durable alert offsets continue, any at-least-once duplicate retains the same event ID, and `status` reports the recovery.
+Ship criterion: after real host transitions, monitoring resumes only in the documented GUI-login scope, durable alert offsets continue, any at-least-once duplicate retains the same event ID, and `status` reports the recovery.
 
 ### 2. Retention And Recovery
 

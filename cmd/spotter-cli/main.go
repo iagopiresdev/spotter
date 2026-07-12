@@ -73,7 +73,9 @@ func usage(w io.Writer) {
 
 subcommands:
 	status     Show monitor health, event lag, and durable failures.
-	           Flags: --json
+	           Flags: --json [--require-process tracker|alert_relay]
+	                  [--process-instance tracker|alert_relay]
+	                  [--reject-process-instance UUID]
 
 	sku        Manage the explicit monitoring allowlist.
 	           Actions: add, list, enable, disable

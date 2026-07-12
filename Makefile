@@ -5,9 +5,9 @@ TRACKER_CMD ?= ./cmd/tracker
 ALERT_RELAY_CMD ?= ./cmd/alert-relay
 GO_BIN := $(shell go env GOPATH)/bin
 GOOSE ?= $(shell command -v goose 2>/dev/null || printf '%s/goose' "$(GO_BIN)")
-LOAD_ENV = if [ -f .env ]; then set -a; . ./.env; set +a; fi
+LOAD_ENV = if [ "$${SPOTTER_SKIP_DOTENV:-0}" != "1" ] && [ -f .env ]; then set -a; . ./.env; set +a; fi
 
-.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev alerts verify verify-deployment verify-container verify-render-live verify-live clean
+.PHONY: setup sync-rules migrate migrate-down migrate-status sqlc codegen-events dev alerts verify verify-deployment verify-container verify-launchd verify-render-live verify-live clean
 
 setup:
 	@if [ -f package.json ]; then npm install; else echo "no package.json; skipping npm install"; fi
@@ -63,7 +63,7 @@ alerts:
 	@$(LOAD_ENV); : "$${DATABASE_URL:=$(DEFAULT_DATABASE_URL)}"; export DATABASE_URL; \
 	exec go run $(ALERT_RELAY_CMD)
 
-verify: verify-deployment verify-container
+verify: verify-deployment verify-container verify-launchd
 	@go list ./... >/dev/null
 	@go vet ./...
 	@if [ -f package.json ]; then npm run verify; else echo "no ts yet"; fi
@@ -77,6 +77,9 @@ verify-deployment:
 
 verify-container:
 	@sh scripts/verify-container.sh
+
+verify-launchd:
+	@bash scripts/verify-launchd.sh
 
 verify-render-live:
 	@command -v render >/dev/null 2>&1 || { echo "render CLI not found on PATH" >&2; exit 1; }

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.iagopires.spotter.alert-relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>SPOTTER_RUNNER_PATH</string>
+		<string>alert-relay</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>SPOTTER_RUNTIME_ROOT</string>
+	<key>StandardOutPath</key>
+	<string>SPOTTER_ALERT_RELAY_STDOUT_PATH</string>
+	<key>StandardErrorPath</key>
+	<string>SPOTTER_ALERT_RELAY_STDERR_PATH</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>Disabled</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Umask</key>
+	<integer>63</integer>
+</dict>
+</plist>
